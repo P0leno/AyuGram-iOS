@@ -244,6 +244,7 @@ static NSString *JSONErrorString(NSString *message) {
 @implementation AyuPythonRuntime {
     dispatch_queue_t _initLockQueue;
     BOOL _initialized;
+    NSError *_cachedInitFailure;
     PyObject *_hostModule;
 }
 
@@ -291,6 +292,10 @@ static NSString *JSONErrorString(NSString *message) {
     dispatch_sync(_initLockQueue, ^{
         if (_initialized) {
             success = YES;
+            return;
+        }
+        if (_cachedInitFailure != nil) {
+            initError = _cachedInitFailure;
             return;
         }
 
@@ -372,11 +377,39 @@ static NSString *JSONErrorString(NSString *message) {
 
         _hostModule = PyImport_ImportModule("_ayu_runtime_host");
         if (_hostModule == NULL) {
-            PyErr_Print();
+            NSString *pyDetail = @"";
+            if (PyErr_Occurred()) {
+                PyObject *ptype = NULL, *pvalue = NULL, *ptraceback = NULL;
+                PyErr_Fetch(&ptype, &pvalue, &ptraceback);
+                PyErr_NormalizeException(&ptype, &pvalue, &ptraceback);
+                NSString *typeName = @"";
+                if (ptype != NULL) {
+                    PyObject *nameObj = PyObject_GetAttrString(ptype, "__name__");
+                    if (nameObj != NULL) {
+                        typeName = SafeNSStringFromCString(PyUnicode_AsUTF8(nameObj));
+                        Py_DECREF(nameObj);
+                    }
+                    PyErr_Clear();
+                }
+                NSString *valueText = @"";
+                if (pvalue != NULL) {
+                    PyObject *strObj = PyObject_Str(pvalue);
+                    if (strObj != NULL) {
+                        valueText = SafeNSStringFromCString(PyUnicode_AsUTF8(strObj));
+                        Py_DECREF(strObj);
+                    }
+                    PyErr_Clear();
+                }
+                pyDetail = [NSString stringWithFormat:@": %@: %@", typeName, valueText];
+                Py_XDECREF(ptype);
+                Py_XDECREF(pvalue);
+                Py_XDECREF(ptraceback);
+            }
             PyEval_SaveThread();
             initError = [NSError errorWithDomain:@"AyuPythonRuntime"
                                             code:1004
-                                        userInfo:@{NSLocalizedDescriptionKey: @"Failed to import _ayu_runtime_host from PythonSDK"}];
+                                        userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Failed to import _ayu_runtime_host from PythonSDK%@", pyDetail]}];
+            _cachedInitFailure = initError;
             return;
         }
 

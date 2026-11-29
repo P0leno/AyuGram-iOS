@@ -94,6 +94,7 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     private var activeChatPeerId: Int64 = 0
     private var logs: [AyuPluginLogEntry] = []
     private var started = false
+    private var runtimeErrorText: String?
 
     public static func registerWithBridge() {
         AyuPluginBridge.shared.registerHost(SGPluginEngine.shared)
@@ -320,11 +321,27 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
         let bundlePath = Bundle.main.bundlePath
         do {
             try self.runtime.initialize(withBundlePath: bundlePath, extraSearchPath: self.modulesDirectory.path)
+            self.runtimeErrorText = nil
             return true
         } catch {
-            self.appendLog(level: "error", pluginId: "runtime", message: error.localizedDescription)
+            let text = "Python runtime failed to start: " + error.localizedDescription
+            self.runtimeErrorText = text
+            self.appendLog(level: "error", pluginId: "runtime", message: text)
             return false
         }
+    }
+
+    private func markRuntimeFailureOnEnabledPlugins() {
+        guard let text = self.runtimeErrorText else {
+            return
+        }
+        self.stateLock.lock()
+        for idx in self.records.indices where self.records[idx].enabled {
+            self.records[idx].lastError = text
+        }
+        self.saveManifestLocked()
+        self.stateLock.unlock()
+        self.postStateChanged()
     }
 
     private func loadEnabledPluginsAsync() {
@@ -333,6 +350,7 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
                 return
             }
             guard self.ensureRuntimeInitializedLocked() else {
+                self.markRuntimeFailureOnEnabledPlugins()
                 return
             }
             let enabledRecords = self.allPlugins().filter { $0.enabled }
@@ -684,11 +702,18 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
                         }
                     }
                 } else {
+                    var failedRecord = record
+                    if !self.isSafeModeEnabled, let runtimeError = self.runtimeErrorText {
+                        failedRecord.lastError = runtimeError
+                        DispatchQueue.main.async {
+                            self.presentSimpleAlert(title: record.name, text: runtimeError)
+                        }
+                    }
                     self.stateLock.lock()
                     if let idx = self.records.firstIndex(where: { $0.id == record.id }) {
-                        self.records[idx] = record
+                        self.records[idx] = failedRecord
                     } else {
-                        self.records.append(record)
+                        self.records.append(failedRecord)
                     }
                     self.saveManifestLocked()
                     self.stateLock.unlock()
@@ -773,11 +798,18 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
                         }
                     }
                 } else {
+                    var failedRecord = record
+                    if !self.isSafeModeEnabled, let runtimeError = self.runtimeErrorText {
+                        failedRecord.lastError = runtimeError
+                        DispatchQueue.main.async {
+                            self.presentSimpleAlert(title: record.name, text: runtimeError)
+                        }
+                    }
                     self.stateLock.lock()
                     if let idx = self.records.firstIndex(where: { $0.id == record.id }) {
-                        self.records[idx] = record
+                        self.records[idx] = failedRecord
                     } else {
-                        self.records.append(record)
+                        self.records.append(failedRecord)
                     }
                     self.saveManifestLocked()
                     self.stateLock.unlock()
