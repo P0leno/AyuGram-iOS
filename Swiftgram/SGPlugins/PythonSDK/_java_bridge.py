@@ -165,8 +165,37 @@ class _JavaFileShim:
         return str(self._path)
 
 
+class _ClassNotFoundException(Exception):
+    pass
+
+
+class _ClassLoaderShim:
+    _ayu_bridged = True
+
+    def loadClass(self, name: str) -> Any:
+        resolved = resolve_bridged_class(str(name))
+        if resolved is not None:
+            return resolved
+        try:
+            _ayu_runtime_host.record_current_incompatibility(
+                f"Class `{name}` is not available on iOS (Android DEX/ART classes cannot be loaded)."
+            )
+        except Exception:
+            pass
+        raise _ClassNotFoundException(str(name))
+
+    def getParent(self) -> "_ClassLoaderShim":
+        return self
+
+
 class _AndroidContextShim:
     _ayu_bridged = True
+
+    def getClassLoader(self) -> _ClassLoaderShim:
+        return _ClassLoaderShim()
+
+    def getApplicationContext(self) -> "_AndroidContextShim":
+        return self
 
     def getSharedPreferences(self, name: str = "mainconfig", _mode: int = 0) -> _SharedPreferencesShim:
         pid = _ayu_runtime_host.get_current_plugin_id() or "android_compat"

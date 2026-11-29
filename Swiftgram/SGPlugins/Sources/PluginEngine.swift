@@ -70,11 +70,16 @@ public struct AyuPluginSettingItemModel: Equatable {
     public var actionId: String
 }
 
-public struct AyuPluginLogEntry: Equatable {
+public struct AyuPluginLogEntry: Equatable, Codable {
     public var timestamp: Date
     public var level: String
     public var pluginId: String
     public var message: String
+    public var repeatCount: Int = 1
+
+    public var displayMessage: String {
+        return self.repeatCount > 1 ? "\(self.message) (x\(self.repeatCount))" : self.message
+    }
 }
 
 public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDelegate {
@@ -93,6 +98,8 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     private var cachedMenuItems: [AyuPluginMenuItem] = []
     private var activeChatPeerId: Int64 = 0
     private var logs: [AyuPluginLogEntry] = []
+    private static let maxLogEntries = 3000
+    private let logFileQueue = DispatchQueue(label: "io.ayugram.plugins.logfile", qos: .utility)
     private var started = false
     private var runtimeErrorText: String?
 
@@ -105,6 +112,54 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
         self.runtime.delegate = self
         self.ensureDirectories()
         self.loadManifest()
+        self.loadPersistedLogs()
+    }
+
+    private var logFileURL: URL {
+        return self.rootDirectory.appendingPathComponent("plugin-logs.jsonl")
+    }
+
+    private func loadPersistedLogs() {
+        guard let data = try? Data(contentsOf: self.logFileURL), !data.isEmpty else {
+            return
+        }
+        let decoder = JSONDecoder()
+        var restored: [AyuPluginLogEntry] = []
+        for line in data.split(separator: UInt8(ascii: "\n")) {
+            if let entry = try? decoder.decode(AyuPluginLogEntry.self, from: Data(line)) {
+                restored.append(entry)
+            }
+        }
+        if restored.count > Self.maxLogEntries {
+            restored.removeFirst(restored.count - Self.maxLogEntries)
+        }
+        self.logs = restored
+    }
+
+    private func persistLogEntry(_ entry: AyuPluginLogEntry, replacingLast: Bool, snapshot: [AyuPluginLogEntry]) {
+        let url = self.logFileURL
+        self.logFileQueue.async {
+            let encoder = JSONEncoder()
+            if replacingLast || !FileManager.default.fileExists(atPath: url.path) {
+                let lines = snapshot.compactMap { try? encoder.encode($0) }
+                var out = Data()
+                for line in lines {
+                    out.append(line)
+                    out.append(0x0A)
+                }
+                try? out.write(to: url, options: .atomic)
+                return
+            }
+            guard var line = try? encoder.encode(entry) else {
+                return
+            }
+            line.append(0x0A)
+            if let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: line)
+                try? handle.close()
+            }
+        }
     }
 
     // MARK: - Paths & Manifest
@@ -219,6 +274,10 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
         self.stateLock.lock()
         self.logs.removeAll()
         self.stateLock.unlock()
+        let url = self.logFileURL
+        self.logFileQueue.async {
+            try? FileManager.default.removeItem(at: url)
+        }
         self.postStateChanged()
     }
 
@@ -1011,11 +1070,29 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
 
     private func appendLog(level: String, pluginId: String, message: String) {
         self.stateLock.lock()
-        self.logs.append(AyuPluginLogEntry(timestamp: Date(), level: level, pluginId: pluginId, message: message))
-        if self.logs.count > 300 {
-            self.logs.removeFirst(self.logs.count - 300)
+        var replacingLast = false
+        let persisted: AyuPluginLogEntry
+        if var last = self.logs.last, last.level == level, last.pluginId == pluginId, last.message == message {
+            last.repeatCount += 1
+            last.timestamp = Date()
+            self.logs[self.logs.count - 1] = last
+            persisted = last
+            replacingLast = true
+        } else {
+            persisted = AyuPluginLogEntry(timestamp: Date(), level: level, pluginId: pluginId, message: message)
+            self.logs.append(persisted)
+            if self.logs.count > Self.maxLogEntries {
+                self.logs.removeFirst(self.logs.count - Self.maxLogEntries)
+                replacingLast = true
+            }
         }
+        let snapshot = replacingLast ? self.logs : []
         self.stateLock.unlock()
+        // Rewriting the whole file for every duplicate would be wasteful; throttle repeat rewrites.
+        if replacingLast, persisted.repeatCount > 1, persisted.repeatCount & (persisted.repeatCount - 1) != 0 {
+            return
+        }
+        self.persistLogEntry(persisted, replacingLast: replacingLast, snapshot: snapshot)
     }
 
     private func showBulletin(title: String, subtitle: String, icon: String) {

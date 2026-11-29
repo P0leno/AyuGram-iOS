@@ -843,7 +843,7 @@ public func ayuPluginLogsController(context: AccountContext) -> ViewController {
     let formattedLogsText: () -> String = {
         let logs = SGPluginEngine.shared.recentLogs()
         return logs.map { item in
-            "[\(formatter.string(from: item.timestamp))] [\(item.level.uppercased())] [\(item.pluginId)] \(item.message)"
+            "[\(formatter.string(from: item.timestamp))] [\(item.level.uppercased())] [\(item.pluginId)] \(item.displayMessage)"
         }.joined(separator: "\n")
     }
 
@@ -901,7 +901,7 @@ public func ayuPluginLogsController(context: AccountContext) -> ViewController {
             entries.append(.emptyText(5, "Ayu.Plugins.LogsEmpty".i18n(lang)))
         } else {
             for (index, item) in logs.enumerated() {
-                let line = "[\(formatter.string(from: item.timestamp))] [\(item.level.uppercased())] [\(item.pluginId)] \(item.message)"
+                let line = "[\(formatter.string(from: item.timestamp))] [\(item.level.uppercased())] [\(item.pluginId)] \(item.displayMessage)"
                 entries.append(.logLine(index, line))
             }
         }
