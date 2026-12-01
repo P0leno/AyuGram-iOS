@@ -33,6 +33,7 @@ import WalletPeerSelectionScreen
 import SettingsUI
 import UndoUI
 import WalletAuthorizationUI
+import SGSimpleSettings
 import PasscodeCore
 import Markdown
 
@@ -782,6 +783,10 @@ private final class WalletScreenComponent: Component {
         private var gramTooltipTimer: Foundation.Timer?
         private let addFundsButton = ComponentView<Empty>()
         private let sendButton = ComponentView<Empty>()
+        private let changeDesignButton = ComponentView<Empty>()
+        private var bankCardObserver: NSObjectProtocol?
+        private var bankTextureObserver: NSObjectProtocol?
+        private var hasSyncedOwnBankCard = false
         private let accountProtectionSection = ComponentView<Empty>()
         private let transactionTabsBackgroundView = GlassBackgroundView()
         private let transactionTabs = ComponentView<Empty>()
@@ -940,6 +945,12 @@ private final class WalletScreenComponent: Component {
             self.transferMotionObserver = NotificationCenter.default.addObserver(forName: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
                 self?.updatePendingTransferAnimations()
             }
+            self.bankCardObserver = NotificationCenter.default.addObserver(forName: AyuBankCardSettings.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.componentState?.updated(transition: .immediate)
+            }
+            self.bankTextureObserver = NotificationCenter.default.addObserver(forName: AyuBankCardCatalogStore.textureDidLoadNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.componentState?.updated(transition: .immediate)
+            }
             self.collectiblesSection.layer.anchorPoint = CGPoint(x: 0.5, y: 0.0)
         }
 
@@ -981,6 +992,8 @@ private final class WalletScreenComponent: Component {
             self.transferDisplayLink?.invalidate()
             self.transferForegroundDisposable.dispose()
             if let observer = self.transferMotionObserver { NotificationCenter.default.removeObserver(observer) }
+            if let observer = self.bankCardObserver { NotificationCenter.default.removeObserver(observer) }
+            if let observer = self.bankTextureObserver { NotificationCenter.default.removeObserver(observer) }
             self.restorationSession?.invalidate()
             (self.card.view as? WalletCardComponent.View)?.setBalanceTransitionContainer(nil)
             self.walletStateDisposable?.dispose()
@@ -3398,6 +3411,33 @@ private final class WalletScreenComponent: Component {
                     )
                 )
                 if let cardView = cardView as? WalletCardComponent.View {
+                    let bankSettings = AyuBankCardSettings.current
+                    if !self.hasSyncedOwnBankCard {
+                        self.hasSyncedOwnBankCard = true
+                        AyuBankCardCatalogStore.shared.refreshCatalog()
+                        if bankSettings.enabled && bankSettings.syncEnabled {
+                            AyuBankCardBotSync.publishDesign(context: component.context, settings: bankSettings)
+                        }
+                    }
+                    if bankSettings.enabled, let bankCard = AyuBankCardCatalogStore.shared.card(withId: bankSettings.bankId), bankCard.id != "stock" {
+                        AyuBankCardCatalogStore.shared.ensureTexture(for: bankCard)
+                        let texImage = AyuBankCardCatalogStore.shared.cachedTextureData(for: bankCard).flatMap { UIImage(data: $0) }
+                        cardView.setBankCardDesign(
+                            bankCard,
+                            textureImage: texImage,
+                            showPaymentLogo: bankSettings.showPaymentLogo,
+                            showSparkles: bankSettings.showSparkles,
+                            showSheen: bankSettings.showSheen
+                        )
+                    } else {
+                        cardView.setBankCardDesign(
+                            nil,
+                            textureImage: nil,
+                            showPaymentLogo: false,
+                            showSparkles: bankSettings.showSparkles,
+                            showSheen: bankSettings.showSheen
+                        )
+                    }
                     cardView.setBalanceTransitionContainer(self.cardBalanceCoordinateView)
                     cardView.balanceGeometryUpdated = { [weak self, weak cardView] in
                         guard let self,
@@ -3508,6 +3548,59 @@ private final class WalletScreenComponent: Component {
 
             let buttonsHeight = max(addFundsButtonSize.height, sendButtonSize.height)
             var contentHeight = buttonsOriginY + buttonsHeight
+
+            let bankSettings = AyuBankCardSettings.current
+            if bankSettings.showChangeButton {
+                let isRu = environment.strings.baseLanguageCode.hasPrefix("ru") || environment.strings.baseLanguageCode.hasPrefix("uk") || environment.strings.baseLanguageCode.hasPrefix("be")
+                let designTitle: String
+                if bankSettings.enabled, let card = AyuBankCardCatalogStore.shared.card(withId: bankSettings.bankId), card.id != "stock" {
+                    designTitle = (isRu ? "Изменить вид: " : "Design: ") + card.localizedTitle(isRussian: isRu)
+                } else {
+                    designTitle = isRu ? "Изменить вид карты" : "Change Card Design"
+                }
+                let isNewChangeButton = self.changeDesignButton.view?.superview == nil
+                self.changeDesignButton.parentState = state
+                let changeButtonSize = self.changeDesignButton.update(
+                    transition: isNewChangeButton ? .immediate : transition,
+                    component: AnyComponent(ButtonComponent(
+                        background: ButtonComponent.Background(
+                            style: .glass,
+                            color: environment.theme.list.itemBlocksBackgroundColor,
+                            foreground: environment.theme.list.itemAccentColor,
+                            pressedColor: environment.theme.list.itemHighlightedBackgroundColor
+                        ),
+                        content: AnyComponentWithIdentity(
+                            id: "changeDesign",
+                            component: AnyComponent(Text(
+                                text: designTitle,
+                                font: Font.medium(15.0),
+                                color: environment.theme.list.itemAccentColor
+                            ))
+                        ),
+                        action: {
+                            AyuBankCardBotSync.presentSettings(context: component.context)
+                        }
+                    )),
+                    environment: {},
+                    containerSize: CGSize(width: cardWidth, height: 42.0)
+                )
+                if let changeButtonView = self.changeDesignButton.view {
+                    changeButtonView.isHidden = false
+                    if changeButtonView.superview == nil {
+                        self.topContentContainerView.addSubview(changeButtonView)
+                    }
+                    let buttonFrame = CGRect(
+                        origin: CGPoint(x: environment.safeInsets.left + sideInset, y: contentHeight + 10.0),
+                        size: changeButtonSize
+                    )
+                    let layoutTransition: ComponentTransition = isNewChangeButton ? .immediate : contentLayoutTransition
+                    layoutTransition.setPosition(view: changeButtonView, position: buttonFrame.center)
+                    layoutTransition.setBounds(view: changeButtonView, bounds: CGRect(origin: .zero, size: buttonFrame.size))
+                }
+                contentHeight += 10.0 + changeButtonSize.height
+            } else {
+                self.changeDesignButton.view?.isHidden = true
+            }
             ComponentTransition.immediate.setFrame(
                 view: self.topContentContainerView,
                 frame: CGRect(

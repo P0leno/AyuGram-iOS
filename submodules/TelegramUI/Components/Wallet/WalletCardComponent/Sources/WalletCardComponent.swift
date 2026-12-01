@@ -15,6 +15,7 @@ import PremiumDiamondComponent
 import TelegramPresentationData
 import TelegramStringFormatting
 import WalletContext
+import SGSimpleSettings
 
 private class WalletCardContentView: UIView {
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -226,6 +227,148 @@ public final class WalletCardComponent: Component {
         private var giftPatternColor: Int32?
         private var styleWaveHit = false
         private var oldGiftPatternLayer: CALayer?
+
+        private let bankTextureView = UIImageView()
+        private let paymentLogoView = UIImageView()
+        private var bankLightCard = false
+        private var bankShowSparkles = true
+        private var bankShowSheen = true
+        private var bankDesignId = "stock"
+        private var bankNetwork = "none"
+        private var bankShowPaymentLogo = true
+
+        public func setBankCardDesign(
+            _ item: AyuBankCardItem?,
+            textureImage: UIImage?,
+            showPaymentLogo: Bool,
+            showSparkles: Bool,
+            showSheen: Bool
+        ) {
+            let effectsChanged = self.bankShowSparkles != showSparkles || self.bankShowSheen != showSheen
+            self.bankShowSparkles = showSparkles
+            self.bankShowSheen = showSheen
+            self.bankShowPaymentLogo = showPaymentLogo
+
+            guard let item, item.id != "stock" else {
+                let wasCustom = self.bankDesignId != "stock"
+                self.bankDesignId = "stock"
+                self.bankNetwork = "none"
+                self.bankLightCard = false
+                self.bankTextureView.image = nil
+                self.bankTextureView.isHidden = true
+                self.paymentLogoView.image = nil
+                self.paymentLogoView.isHidden = true
+                if wasCustom || effectsChanged {
+                    self.setGiftStyle(from: nil, to: nil, origin: .zero, progress: 1)
+                }
+                return
+            }
+
+            let designChanged = self.bankDesignId != item.id
+            self.bankDesignId = item.id
+            self.bankNetwork = item.net
+            self.bankLightCard = item.light
+
+            if let textureImage {
+                self.bankTextureView.image = textureImage
+                self.bankTextureView.isHidden = false
+            } else {
+                self.bankTextureView.image = nil
+                self.bankTextureView.isHidden = true
+            }
+
+            if showPaymentLogo && !item.hasLogo && item.net != "none" && !item.net.isEmpty {
+                self.paymentLogoView.image = Self.makePaymentNetworkLogo(net: item.net, lightCard: item.light)
+                self.paymentLogoView.isHidden = self.paymentLogoView.image == nil
+            } else {
+                self.paymentLogoView.image = nil
+                self.paymentLogoView.isHidden = true
+            }
+
+            let innerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.first) ?? 0x088FEE
+            let outerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.last) ?? innerHex
+            let patternHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.tint) ?? outerHex
+            let style = WalletContext.CardGiftStyle(
+                innerColor: Int32(bitPattern: innerHex),
+                outerColor: Int32(bitPattern: outerHex),
+                patternColor: Int32(bitPattern: patternHex),
+                patternFile: nil
+            )
+            if designChanged || effectsChanged || self.giftStyle != style {
+                self.setGiftStyle(from: self.giftStyle, to: style, origin: .zero, progress: 1)
+            } else if let component = self.component {
+                _ = self.update(component: component, availableSize: self.currentSize, state: EmptyComponentState(), environment: .value, transition: .immediate)
+            }
+        }
+
+        private static func makePaymentNetworkLogo(net: String, lightCard: Bool) -> UIImage? {
+            let size = CGSize(width: 68.0, height: 26.0)
+            return generateImage(size, contextGenerator: { size, ctx in
+                ctx.clear(CGRect(origin: .zero, size: size))
+                let fgColor = lightCard ? UIColor(rgb: 0x1A1D24) : UIColor.white
+                switch net.lowercased() {
+                case "mir":
+                    let green = UIColor(rgb: 0x22B14C)
+                    let textAttr = NSAttributedString(
+                        string: "МИР",
+                        attributes: [
+                            .font: UIFont.systemFont(ofSize: 16.0, weight: .black),
+                            .foregroundColor: lightCard ? green : UIColor.white
+                        ]
+                    )
+                    UIGraphicsPushContext(ctx)
+                    textAttr.draw(at: CGPoint(x: size.width - textAttr.size().width - 2.0, y: 3.0))
+                    UIGraphicsPopContext()
+                case "visa", "visa_infinite":
+                    let title = net.lowercased() == "visa_infinite" ? "VISA ∞" : "VISA"
+                    let textAttr = NSAttributedString(
+                        string: title,
+                        attributes: [
+                            .font: UIFont.italicSystemFont(ofSize: 16.0, weight: .black),
+                            .foregroundColor: lightCard ? UIColor(rgb: 0x1A1F71) : UIColor.white
+                        ]
+                    )
+                    UIGraphicsPushContext(ctx)
+                    textAttr.draw(at: CGPoint(x: size.width - textAttr.size().width - 2.0, y: 3.0))
+                    UIGraphicsPopContext()
+                case "mastercard", "mastercard_mono":
+                    let r: CGFloat = 9.0
+                    let cy = size.height * 0.5
+                    let cx2 = size.width - r - 2.0
+                    let cx1 = cx2 - r * 1.15
+                    if net.lowercased() == "mastercard_mono" {
+                        ctx.setFillColor(fgColor.withAlphaComponent(0.65).cgColor)
+                        ctx.fillEllipse(in: CGRect(x: cx1 - r, y: cy - r, width: r * 2.0, height: r * 2.0))
+                        ctx.setFillColor(fgColor.withAlphaComponent(0.9).cgColor)
+                        ctx.fillEllipse(in: CGRect(x: cx2 - r, y: cy - r, width: r * 2.0, height: r * 2.0))
+                    } else {
+                        ctx.setFillColor(UIColor(rgb: 0xEB001B, alpha: 0.92).cgColor)
+                        ctx.fillEllipse(in: CGRect(x: cx1 - r, y: cy - r, width: r * 2.0, height: r * 2.0))
+                        ctx.setFillColor(UIColor(rgb: 0xF79E1B, alpha: 0.92).cgColor)
+                        ctx.fillEllipse(in: CGRect(x: cx2 - r, y: cy - r, width: r * 2.0, height: r * 2.0))
+                    }
+                case "amex":
+                    let badgeRect = CGRect(x: size.width - 54.0, y: 3.0, width: 52.0, height: 20.0)
+                    ctx.setFillColor((lightCard ? UIColor(rgb: 0x006FCF) : UIColor.white.withAlphaComponent(0.22)).cgColor)
+                    let path = UIBezierPath(roundedRect: badgeRect, cornerRadius: 4.0)
+                    ctx.addPath(path.cgPath)
+                    ctx.fillPath()
+                    let textAttr = NSAttributedString(
+                        string: "AMEX",
+                        attributes: [
+                            .font: UIFont.systemFont(ofSize: 11.0, weight: .heavy),
+                            .foregroundColor: UIColor.white
+                        ]
+                    )
+                    let ts = textAttr.size()
+                    UIGraphicsPushContext(ctx)
+                    textAttr.draw(at: CGPoint(x: badgeRect.midX - ts.width * 0.5, y: badgeRect.midY - ts.height * 0.5))
+                    UIGraphicsPopContext()
+                default:
+                    break
+                }
+            })
+        }
         public func setGiftStyle(from: WalletContext.CardGiftStyle?, to: WalletContext.CardGiftStyle?, origin: CGPoint, progress: Double, pattern: UIImage? = nil) {
             CATransaction.begin(); CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
@@ -274,10 +417,12 @@ public final class WalletCardComponent: Component {
             }
             if receding {
                 self.backgroundView.updateGiftStyle(WalletCardStyleUniforms(from: nil, to: from, origin: origin,
-                    radius: radius, progress: frame.progress, fade: false))
+                    radius: radius, progress: frame.progress, fade: false,
+                    showSparkles: self.bankShowSparkles, showSheen: self.bankShowSheen))
             } else {
                 self.backgroundView.updateGiftStyle(WalletCardStyleUniforms(from: from, to: to, origin: origin,
-                    radius: radius, progress: frame.progress, fade: to == nil || progress >= 1))
+                    radius: radius, progress: frame.progress, fade: to == nil || progress >= 1,
+                    showSparkles: self.bankShowSparkles, showSheen: self.bankShowSheen))
             }
             let accent = Self.mixStyleColor(from.map { WalletCardTint($0).accent } ?? UIColor(rgb: 0x6ddcff),
                 to.map { WalletCardTint($0).accent } ?? UIColor(rgb: 0x6ddcff), frame.textMix)
@@ -741,6 +886,22 @@ public final class WalletCardComponent: Component {
             self.foregroundView.layer.allowsEdgeAntialiasing = true
             self.foregroundView.addTarget(self, action: #selector(self.cardPressed), for: .touchUpInside)
             self.addSubview(self.foregroundView)
+
+            self.bankTextureView.isUserInteractionEnabled = false
+            self.bankTextureView.contentMode = .scaleAspectFill
+            self.bankTextureView.clipsToBounds = true
+            self.bankTextureView.alpha = 0.88
+            self.bankTextureView.isHidden = true
+            if #available(iOS 13.0, *) {
+                self.bankTextureView.layer.cornerCurve = .continuous
+            }
+            self.foregroundView.addSubview(self.bankTextureView)
+
+            self.paymentLogoView.isUserInteractionEnabled = false
+            self.paymentLogoView.contentMode = .scaleAspectFit
+            self.paymentLogoView.isHidden = true
+            self.foregroundView.addSubview(self.paymentLogoView)
+
             self.stickerContainer.isUserInteractionEnabled = false
             self.foregroundView.addSubview(self.stickerContainer)
 
@@ -890,6 +1051,17 @@ public final class WalletCardComponent: Component {
             self.scrollShadingLayer.cornerRadius = cornerRadius
             CATransaction.commit()
 
+            self.bankTextureView.frame = CGRect(origin: .zero, size: size)
+            self.bankTextureView.layer.cornerRadius = cornerRadius
+            let logoWidth = 68.0 * scale
+            let logoHeight = 26.0 * scale
+            self.paymentLogoView.frame = CGRect(
+                x: size.width - logoWidth - 18.0 * scale,
+                y: size.height - logoHeight - 15.0 * scale,
+                width: logoWidth,
+                height: logoHeight
+            )
+
             for collapseContainerView in [self.primaryBalanceCollapseContainerView, self.secondaryBalanceCollapseContainerView] {
                 ComponentTransition.immediate.setBounds(
                     view: collapseContainerView,
@@ -951,8 +1123,8 @@ public final class WalletCardComponent: Component {
                 secondaryText = "—"
             }
 
-            let mainColor = UIColor.white
-            let secondaryColor = self.giftAccentColor
+            let mainColor = self.bankLightCard ? UIColor(rgb: 0x1A1D24) : UIColor.white
+            let secondaryColor = self.bankLightCard ? UIColor(rgb: 0x4A5160) : self.giftAccentColor
             let qrSize = self.qrButton.update(
                 transition: transition,
                 component: AnyComponent(PlainButtonComponent(
@@ -1300,7 +1472,7 @@ public final class WalletCardComponent: Component {
                     text: .plain(NSAttributedString(
                         string: addressText.uppercased(),
                         font: Font.monospace(11.0 * scale),
-                        textColor: self.giftAddressColor
+                        textColor: self.bankLightCard ? UIColor(rgb: 0x3C4352, alpha: 0.85) : self.giftAddressColor
                     )),
                     maximumNumberOfLines: 2,
                     lineSpacing: -0.05 * scale

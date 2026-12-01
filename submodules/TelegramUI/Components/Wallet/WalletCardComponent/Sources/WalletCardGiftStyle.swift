@@ -152,11 +152,14 @@ struct WalletCardStyleUniforms {
     var mode = SIMD4<Float>(0, 0, 1, Float(WalletCardTint.stockDark.l))
     var stock = SIMD4<Float>(Float(WalletCardTint.stockLight.l), 0, 0, 0)
     init(from: WalletContext.CardGiftStyle? = nil, to: WalletContext.CardGiftStyle? = nil,
-         origin: CGPoint = .zero, radius: CGFloat = 0, progress: CGFloat = 1, fade: Bool = true) {
+         origin: CGPoint = .zero, radius: CGFloat = 0, progress: CGFloat = 1, fade: Bool = true,
+         showSparkles: Bool = true, showSheen: Bool = true) {
         if let from { (from0, from1) = WalletCardTint(from).uniforms; mode.x = 1 }
         if let to { (to0, to1) = WalletCardTint(to).uniforms; mode.y = 1 }
         mode.z = fade ? Float(progress) : -1
         wave = SIMD4(Float(origin.x), Float(origin.y), Float(radius), 0)
+        stock.y = showSheen ? 1 : -1
+        stock.z = showSparkles ? 1 : -1
     }
 }
 

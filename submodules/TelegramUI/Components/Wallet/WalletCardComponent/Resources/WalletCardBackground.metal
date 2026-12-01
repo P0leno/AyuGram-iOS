@@ -510,7 +510,8 @@ fragment float4 walletCardBackgroundFragment(
         0.42,
         1.30
     );
-    float studioReflection = radialWedge * lobeBalance * ringReflection;
+    float sheenFactor = style.stock.y < -0.5 ? 0.0 : (style.stock.y > 0.001 ? style.stock.y : 1.0);
+    float studioReflection = radialWedge * lobeBalance * ringReflection * sheenFactor;
     constexpr float3 cyanReflection = float3(0.090, 0.565, 0.965);
     gradient += cyanReflection * studioReflection * 0.32;
 
@@ -532,11 +533,13 @@ fragment float4 walletCardBackgroundFragment(
     float starPhase = star.g / max(star.a, 0.001);
     float twinkle = 0.6 + 0.4 * sin(uniforms.time * 1.7 + starPhase * 6.28318);
     float highlightCoverage = smoothstep(0.16, 0.58, radialWedge * lobeBalance);
+    float sparkleFactor = style.stock.z < -0.5 ? 0.0 : (style.stock.z > 0.001 ? style.stock.z : 1.0);
     float starAlpha = 0.5
         * star.a
         * (0.72 + 0.28 * colorBlend)
         * twinkle
-        * highlightCoverage;
+        * highlightCoverage
+        * sparkleFactor;
     float3 lifted = select(
         sqrt(gradient),
         ((16.0 * gradient - 12.0) * gradient + 4.0) * gradient,

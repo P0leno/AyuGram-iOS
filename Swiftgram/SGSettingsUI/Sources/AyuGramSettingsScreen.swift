@@ -25,7 +25,7 @@ private enum AyuScreenToggle: Equatable {
 }
 
 private enum AyuScreenLink: Equatable {
-    case history, appearance, plugins, branding, keychainBackup, channel, developer, importChat, silentSending, sessionLog
+    case history, appearance, plugins, bankCards, branding, keychainBackup, channel, developer, importChat, silentSending, sessionLog
 }
 
 private enum AyuScreenTint: Equatable {
@@ -178,6 +178,16 @@ private func ayuScreenEntries(data: PresentationData, privacy: AyuGramPrivacySet
     let activePluginCount = AyuPluginBridge.shared.activePluginCount
     let pluginsLabel = activePluginCount > 0 ? "\(activePluginCount)" : ""
     entries.append(.link(id: 630, section: .client, link: .plugins, symbol: "puzzlepiece.extension.fill", tint: .indigo, title: s("Ayu.Plugins.Title"), label: pluginsLabel))
+    let bankCardSettings = AyuBankCardSettings.current
+    let bankCardLabel: String
+    if bankCardSettings.enabled, let card = AyuBankCardCatalogStore.shared.card(withId: bankCardSettings.bankId), card.id != "stock" {
+        let isRu = locale.hasPrefix("ru") || locale.hasPrefix("uk") || locale.hasPrefix("be")
+        bankCardLabel = card.localizedTitle(isRussian: isRu)
+    } else {
+        bankCardLabel = ""
+    }
+    let bankTitle = (locale.hasPrefix("ru") || locale.hasPrefix("uk") || locale.hasPrefix("be")) ? "Дизайн 3D-карты" : "Wallet Bank Cards"
+    entries.append(.link(id: 632, section: .client, link: .bankCards, symbol: "creditcard.fill", tint: .green, title: bankTitle, label: bankCardLabel))
     entries.append(.link(id: 635, section: .client, link: .branding, symbol: "app.badge.fill", tint: .orange, title: s("Ayu.Branding.Title"), label: AyuGramBrandingConfig.shared.effectiveAppTitle))
     entries.append(.link(id: 640, section: .client, link: .keychainBackup, symbol: "person.badge.key.fill", tint: .teal, title: "SessionBackup.Title".i18n(locale), label: ""))
     entries.append(.footer(id: 650, section: .client, text: s("Ayu.LocalOnly")))
@@ -202,9 +212,13 @@ public func ayuGramSettingsScreen(context: AccountContext) -> ViewController {
         let brandingObserver = NotificationCenter.default.addObserver(forName: AyuGramBrandingConfig.didChange, object: nil, queue: .main) { _ in
             subscriber.putNext(0)
         }
+        let bankCardObserver = NotificationCenter.default.addObserver(forName: AyuBankCardSettings.didChangeNotification, object: nil, queue: .main) { _ in
+            subscriber.putNext(0)
+        }
         return ActionDisposable {
             NotificationCenter.default.removeObserver(observer)
             NotificationCenter.default.removeObserver(brandingObserver)
+            NotificationCenter.default.removeObserver(bankCardObserver)
         }
     }
     let arguments = AyuScreenArguments(toggle: { key, value in
@@ -247,6 +261,8 @@ public func ayuGramSettingsScreen(context: AccountContext) -> ViewController {
             if let controller = AyuPluginBridge.shared.makePluginsController(context: context) as? ViewController {
                 pushController?(controller)
             }
+        case .bankCards:
+            pushController?(ayuBankCardSettingsController(context: context))
         case .branding:
             pushController?(ayuGramBrandingController(context: context))
         case .keychainBackup:

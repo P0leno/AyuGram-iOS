@@ -21,6 +21,7 @@ swift_library(
         "//submodules/TelegramUI/Components/Wallet/WalletCardComponent",
         "//submodules/WalletContext",
         "//submodules/TelegramUI/Components/Wallet/WalletGiftStickerMediaComponent",
+        "//Swiftgram/SGSimpleSettings",
     ],
     visibility = ["//visibility:public"],
 )

@@ -15,6 +15,7 @@ import PlainButtonComponent
 import WalletContext
 import WalletCardComponent
 import WalletGiftStickerMediaComponent
+import SGSimpleSettings
 
 private final class PeerWalletTransitionSource {
     weak var view: UIView?
@@ -66,6 +67,26 @@ private final class PeerWalletOverlayComponent: Component {
             self.hasOwnWallet = context.walletContext?.stateValue.walletAddress != nil
             super.init()
             self.updateCard(card, context: context)
+
+            let peerUserId = AyuBankCardBotSync.bareUserId(from: peer.id)
+            if AyuBankCardSettings.current.enabled && AyuBankCardSettings.current.syncEnabled && peerUserId > 0 {
+                AyuBankCardCatalogStore.shared.refreshCatalog()
+                AyuBankCardBotSync.fetchDesign(context: context, userId: peerUserId) { [weak self] _ in
+                    self?.updated(transition: .immediate)
+                }
+            }
+            let syncObserver = NotificationCenter.default.addObserver(forName: AyuBankCardSyncCache.didUpdateNotification, object: nil, queue: .main) { [weak self] notification in
+                if let updatedUid = notification.object as? Int64, updatedUid == peerUserId {
+                    self?.updated(transition: .immediate)
+                }
+            }
+            let textureObserver = NotificationCenter.default.addObserver(forName: AyuBankCardCatalogStore.textureDidLoadNotification, object: nil, queue: .main) { [weak self] _ in
+                self?.updated(transition: .immediate)
+            }
+            self.disposables.add(ActionDisposable {
+                NotificationCenter.default.removeObserver(syncObserver)
+                NotificationCenter.default.removeObserver(textureObserver)
+            })
 
             self.disposables.add((context.engine.data.subscribe(
                 TelegramEngine.EngineData.Item.Peer.Peer(id: peer.id),
@@ -653,6 +674,31 @@ private final class PeerWalletOverlayComponent: Component {
                 cardView.setGiftStyle(from: source?.style, to: source?.style, origin: .zero, progress: 1,
                     pattern: source.flatMap { state.stickerMedia[$0.gift.address]?.patternImage })
                 cardView.giftStyleUpdated = nil
+
+                let bankSettings = AyuBankCardSettings.current
+                let peerUserId = AyuBankCardBotSync.bareUserId(from: component.peer.id)
+                if source == nil && bankSettings.enabled && bankSettings.syncEnabled,
+                   let peerRecord = AyuBankCardSyncCache.shared.record(for: peerUserId),
+                   let peerCard = AyuBankCardCatalogStore.shared.card(withId: peerRecord.b),
+                   peerCard.id != "stock" {
+                    AyuBankCardCatalogStore.shared.ensureTexture(for: peerCard)
+                    let texImage = AyuBankCardCatalogStore.shared.cachedTextureData(for: peerCard).flatMap { UIImage(data: $0) }
+                    cardView.setBankCardDesign(
+                        peerCard,
+                        textureImage: texImage,
+                        showPaymentLogo: peerRecord.l && bankSettings.showPaymentLogo,
+                        showSparkles: peerRecord.s && bankSettings.showSparkles,
+                        showSheen: peerRecord.h && bankSettings.showSheen
+                    )
+                } else if source == nil {
+                    cardView.setBankCardDesign(
+                        nil,
+                        textureImage: nil,
+                        showPaymentLogo: false,
+                        showSparkles: bankSettings.showSparkles,
+                        showSheen: bankSettings.showSheen
+                    )
+                }
             }
 
             let isOwnWallet = component.peer.id == component.context.account.peerId

@@ -381,6 +381,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         defaultNavigationBarImpl = { presentationData in
             return NavigationBarNode(presentationData: presentationData)
         }
+        AyuBankCardBotSync.presentSettingsHandler = { context in
+            let controller = ayuBankCardSettingsController(context: context)
+            if let root = context.sharedContext.mainWindow?.viewController as? NavigationController {
+                root.pushViewController(controller)
+            } else {
+                context.sharedContext.mainWindow?.present(controller, on: .root)
+            }
+        }
         defaultNavigationBarTransitionRenderer = { bottom, top in
             return makeNavigationBarTransitionRenderer(bottom: bottom, top: top)
         }
