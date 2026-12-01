@@ -1,5 +1,4 @@
 import Foundation
-import Postbox
 import SwiftSignalKit
 import TelegramCore
 import SGSimpleSettings
@@ -9,10 +8,10 @@ public enum AyuBankCardBotSync {
     public static var presentSettingsHandler: ((AccountContext) -> Void)?
 
     private static let lock = NSLock()
-    private static var cachedBotId: PeerId?
+    private static var cachedBotId: EnginePeer.Id?
     private static var inflightFetches: Set<Int64> = []
 
-    public static func bareUserId(from peerId: PeerId) -> Int64 {
+    public static func bareUserId(from peerId: EnginePeer.Id) -> Int64 {
         return peerId.id._internalGetInt64Value()
     }
 
@@ -22,7 +21,7 @@ public enum AyuBankCardBotSync {
         }
     }
 
-    private static func resolveBotId(context: AccountContext, completion: @escaping (PeerId?) -> Void) {
+    private static func resolveBotId(context: AccountContext, completion: @escaping (EnginePeer.Id?) -> Void) {
         self.lock.lock()
         let cached = self.cachedBotId
         self.lock.unlock()
@@ -31,7 +30,7 @@ public enum AyuBankCardBotSync {
             return
         }
         let _ = (context.engine.peers.resolvePeerByName(name: self.botUsername, referrer: nil)
-        |> mapToSignal { result -> Signal<PeerId?, NoError> in
+        |> mapToSignal { result -> Signal<EnginePeer.Id?, NoError> in
             switch result {
             case .progress:
                 return .complete()
