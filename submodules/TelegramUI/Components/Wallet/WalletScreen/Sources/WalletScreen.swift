@@ -1617,6 +1617,10 @@ private final class WalletScreenComponent: Component {
         }
 
         private var displayBalance: Int64? {
+            let bankSettings = AyuBankCardSettings.current
+            if bankSettings.customBalanceEnabled {
+                return Int64(max(0.0, bankSettings.customBalanceAmount) * 1_000_000_000.0)
+            }
             guard let balance = self.walletState?.balance.currentValue else {
                 return nil
             }
@@ -2849,7 +2853,19 @@ private final class WalletScreenComponent: Component {
             _ = biometricContext.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
             let hasTouchId = biometricContext.biometryType == .touchID
 
+            let isRu = presentationData.strings.baseLanguageCode.hasPrefix("ru") || presentationData.strings.baseLanguageCode.hasPrefix("uk") || presentationData.strings.baseLanguageCode.hasPrefix("be")
             let items: [ContextMenuItem] = [
+                .action(ContextMenuActionItem(
+                    text: isRu ? "Настроить карту / Изменить вид" : "Customize Card & Style",
+                    icon: { theme in
+                        return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Card"), color: theme.contextMenu.primaryColor)
+                    },
+                    action: { _, dismiss in
+                        dismiss(.default)
+                        AyuBankCardBotSync.presentSettings(context: component.context)
+                    }
+                )),
+                .separator,
                 .action(ContextMenuActionItem(
                     text: presentationData.strings.Wallet_Currency,
                     textLayout: .secondLineWithValue(selectedCurrency.code),
@@ -3419,12 +3435,13 @@ private final class WalletScreenComponent: Component {
                             AyuBankCardBotSync.publishDesign(context: component.context, settings: bankSettings)
                         }
                     }
-                    if bankSettings.enabled, let bankCard = AyuBankCardCatalogStore.shared.card(withId: bankSettings.bankId), bankCard.id != "stock" {
-                        AyuBankCardCatalogStore.shared.ensureTexture(for: bankCard)
-                        let texImage = AyuBankCardCatalogStore.shared.cachedTextureData(for: bankCard).flatMap { UIImage(data: $0) }
+                    let resolved = AyuBankCardCatalogStore.shared.activeCard(for: bankSettings)
+                    if let activeItem = resolved.item {
+                        let texImage = resolved.textureData.flatMap { UIImage(data: $0) }
                         cardView.setBankCardDesign(
-                            bankCard,
+                            activeItem,
                             textureImage: texImage,
+                            textureOpacity: resolved.textureOpacity,
                             showPaymentLogo: bankSettings.showPaymentLogo,
                             showSparkles: bankSettings.showSparkles,
                             showSheen: bankSettings.showSheen
@@ -3548,59 +3565,7 @@ private final class WalletScreenComponent: Component {
 
             let buttonsHeight = max(addFundsButtonSize.height, sendButtonSize.height)
             var contentHeight = buttonsOriginY + buttonsHeight
-
-            let bankSettings = AyuBankCardSettings.current
-            if bankSettings.showChangeButton {
-                let isRu = environment.strings.baseLanguageCode.hasPrefix("ru") || environment.strings.baseLanguageCode.hasPrefix("uk") || environment.strings.baseLanguageCode.hasPrefix("be")
-                let designTitle: String
-                if bankSettings.enabled, let card = AyuBankCardCatalogStore.shared.card(withId: bankSettings.bankId), card.id != "stock" {
-                    designTitle = (isRu ? "Изменить вид: " : "Design: ") + card.localizedTitle(isRussian: isRu)
-                } else {
-                    designTitle = isRu ? "Изменить вид карты" : "Change Card Design"
-                }
-                let isNewChangeButton = self.changeDesignButton.view?.superview == nil
-                self.changeDesignButton.parentState = state
-                let changeButtonSize = self.changeDesignButton.update(
-                    transition: isNewChangeButton ? .immediate : transition,
-                    component: AnyComponent(ButtonComponent(
-                        background: ButtonComponent.Background(
-                            style: .glass,
-                            color: environment.theme.list.itemBlocksBackgroundColor,
-                            foreground: environment.theme.list.itemAccentColor,
-                            pressedColor: environment.theme.list.itemHighlightedBackgroundColor
-                        ),
-                        content: AnyComponentWithIdentity(
-                            id: "changeDesign",
-                            component: AnyComponent(Text(
-                                text: designTitle,
-                                font: Font.medium(15.0),
-                                color: environment.theme.list.itemAccentColor
-                            ))
-                        ),
-                        action: {
-                            AyuBankCardBotSync.presentSettings(context: component.context)
-                        }
-                    )),
-                    environment: {},
-                    containerSize: CGSize(width: cardWidth, height: 42.0)
-                )
-                if let changeButtonView = self.changeDesignButton.view {
-                    changeButtonView.isHidden = false
-                    if changeButtonView.superview == nil {
-                        self.topContentContainerView.addSubview(changeButtonView)
-                    }
-                    let buttonFrame = CGRect(
-                        origin: CGPoint(x: environment.safeInsets.left + sideInset, y: contentHeight + 10.0),
-                        size: changeButtonSize
-                    )
-                    let layoutTransition: ComponentTransition = isNewChangeButton ? .immediate : contentLayoutTransition
-                    layoutTransition.setPosition(view: changeButtonView, position: buttonFrame.center)
-                    layoutTransition.setBounds(view: changeButtonView, bounds: CGRect(origin: .zero, size: buttonFrame.size))
-                }
-                contentHeight += 10.0 + changeButtonSize.height
-            } else {
-                self.changeDesignButton.view?.isHidden = true
-            }
+            self.changeDesignButton.view?.isHidden = true
             ComponentTransition.immediate.setFrame(
                 view: self.topContentContainerView,
                 frame: CGRect(

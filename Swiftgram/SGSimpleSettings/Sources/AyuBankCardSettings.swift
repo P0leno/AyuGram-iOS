@@ -103,26 +103,89 @@ private struct AyuBankCardCatalogPayload: Codable {
     var cards: [AyuBankCardItem]
 }
 
+public struct AyuCustomCardStyle: Codable, Equatable, Identifiable {
+    public var id: String
+    public var name: String
+    public var innerColor: String
+    public var outerColor: String
+    public var patternColor: String
+    public var light: Bool
+    public var net: String
+    public var backgroundImageBase64: String?
+    public var backgroundOpacity: Double
+
+    public init(
+        id: String = UUID().uuidString.lowercased(),
+        name: String,
+        innerColor: String = "#16ABF9",
+        outerColor: String = "#006EDB",
+        patternColor: String = "#54ACFF",
+        light: Bool = false,
+        net: String = "none",
+        backgroundImageBase64: String? = nil,
+        backgroundOpacity: Double = 0.78
+    ) {
+        self.id = id
+        self.name = name
+        self.innerColor = innerColor
+        self.outerColor = outerColor
+        self.patternColor = patternColor
+        self.light = light
+        self.net = net
+        self.backgroundImageBase64 = backgroundImageBase64
+        self.backgroundOpacity = backgroundOpacity
+    }
+
+    public func asCardItem() -> AyuBankCardItem {
+        return AyuBankCardItem(
+            id: "custom_\(self.id)",
+            region: "custom",
+            titleRu: self.name,
+            titleEn: self.name,
+            subRu: "Кастомный стиль",
+            subEn: "Custom style",
+            net: self.net,
+            adminOnly: false,
+            hasLogo: false,
+            texture: "",
+            light: self.light,
+            finish: "gloss",
+            colors: AyuBankCardColors(
+                bg: [self.innerColor, self.outerColor, self.outerColor],
+                tint: self.patternColor
+            )
+        )
+    }
+}
+
 public struct AyuBankCardSettings: Codable, Equatable {
     public static let didChangeNotification = Notification.Name("AyuBankCardSettingsDidChange")
     private static let defaultsKey = "ayu_bank_card_settings_v1"
 
     public var enabled: Bool = true
     public var bankId: String = "stock"
-    public var showChangeButton: Bool = true
+    public var showChangeButton: Bool = false
     public var showPaymentLogo: Bool = true
     public var showSparkles: Bool = true
     public var showSheen: Bool = true
     public var syncEnabled: Bool = true
+    public var customBalanceEnabled: Bool = false
+    public var customBalanceAmount: Double = 0.0
+    public var customStyles: [AyuCustomCardStyle] = []
+    public var selectedCustomStyleId: String? = nil
 
     public init(
         enabled: Bool = true,
         bankId: String = "stock",
-        showChangeButton: Bool = true,
+        showChangeButton: Bool = false,
         showPaymentLogo: Bool = true,
         showSparkles: Bool = true,
         showSheen: Bool = true,
-        syncEnabled: Bool = true
+        syncEnabled: Bool = true,
+        customBalanceEnabled: Bool = false,
+        customBalanceAmount: Double = 0.0,
+        customStyles: [AyuCustomCardStyle] = [],
+        selectedCustomStyleId: String? = nil
     ) {
         self.enabled = enabled
         self.bankId = bankId
@@ -131,6 +194,25 @@ public struct AyuBankCardSettings: Codable, Equatable {
         self.showSparkles = showSparkles
         self.showSheen = showSheen
         self.syncEnabled = syncEnabled
+        self.customBalanceEnabled = customBalanceEnabled
+        self.customBalanceAmount = customBalanceAmount
+        self.customStyles = customStyles
+        self.selectedCustomStyleId = selectedCustomStyleId
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        self.bankId = try c.decodeIfPresent(String.self, forKey: .bankId) ?? "stock"
+        self.showChangeButton = try c.decodeIfPresent(Bool.self, forKey: .showChangeButton) ?? false
+        self.showPaymentLogo = try c.decodeIfPresent(Bool.self, forKey: .showPaymentLogo) ?? true
+        self.showSparkles = try c.decodeIfPresent(Bool.self, forKey: .showSparkles) ?? true
+        self.showSheen = try c.decodeIfPresent(Bool.self, forKey: .showSheen) ?? true
+        self.syncEnabled = try c.decodeIfPresent(Bool.self, forKey: .syncEnabled) ?? true
+        self.customBalanceEnabled = try c.decodeIfPresent(Bool.self, forKey: .customBalanceEnabled) ?? false
+        self.customBalanceAmount = try c.decodeIfPresent(Double.self, forKey: .customBalanceAmount) ?? 0.0
+        self.customStyles = try c.decodeIfPresent([AyuCustomCardStyle].self, forKey: .customStyles) ?? []
+        self.selectedCustomStyleId = try c.decodeIfPresent(String.self, forKey: .selectedCustomStyleId)
     }
 
     public static var current: AyuBankCardSettings {
@@ -472,6 +554,111 @@ public final class AyuBankCardCatalogStore {
         }
         return val
     }
+
+    private var customBackgroundsDirectory: URL {
+        let dir = self.rootDirectory.appendingPathComponent("custom_bg", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    public func customBackgroundFileURL(for styleId: String) -> URL {
+        return self.customBackgroundsDirectory.appendingPathComponent("\(AyuBankCardSyncCache.sanitizeBankId(styleId)).jpg")
+    }
+
+    public func saveCustomBackground(_ data: Data, for styleId: String) {
+        try? data.write(to: self.customBackgroundFileURL(for: styleId), options: .atomic)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.textureDidLoadNotification, object: "custom_\(styleId)")
+        }
+    }
+
+    public func loadCustomBackground(for styleId: String) -> Data? {
+        return try? Data(contentsOf: self.customBackgroundFileURL(for: styleId))
+    }
+
+    public func removeCustomBackground(for styleId: String) {
+        try? FileManager.default.removeItem(at: self.customBackgroundFileURL(for: styleId))
+    }
+
+    public func activeCard(for settings: AyuBankCardSettings) -> (item: AyuBankCardItem?, textureData: Data?, textureOpacity: Double) {
+        guard settings.enabled else {
+            return (nil, nil, 0.0)
+        }
+        if let customId = settings.selectedCustomStyleId,
+           let custom = settings.customStyles.first(where: { $0.id == customId }) {
+            let bgData = self.loadCustomBackground(for: custom.id)
+                ?? custom.backgroundImageBase64.flatMap { Data(base64Encoded: $0) }
+            return (custom.asCardItem(), bgData, custom.backgroundOpacity)
+        }
+        if let preset = Self.tgGiftPresets.first(where: { $0.id == settings.bankId }) {
+            return (preset, nil, 0.0)
+        }
+        if let card = self.card(withId: settings.bankId), card.id != "stock" {
+            self.ensureTexture(for: card)
+            return (card, self.cachedTextureData(for: card), 0.90)
+        }
+        return (nil, nil, 0.0)
+    }
+
+    public func exportCustomStyleJSON(_ style: AyuCustomCardStyle) -> String? {
+        var copy = style
+        if copy.backgroundImageBase64 == nil, let data = self.loadCustomBackground(for: style.id) {
+            copy.backgroundImageBase64 = data.base64EncodedString()
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(copy) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    @discardableResult
+    public func importCustomStyle(from rawText: String) -> AyuCustomCardStyle? {
+        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8),
+              var decoded = try? JSONDecoder().decode(AyuCustomCardStyle.self, from: data),
+              !decoded.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        decoded.id = UUID().uuidString.lowercased()
+        if let b64 = decoded.backgroundImageBase64, let imgData = Data(base64Encoded: b64) {
+            self.saveCustomBackground(imgData, for: decoded.id)
+            decoded.backgroundImageBase64 = nil
+        }
+        AyuBankCardSettings.update {
+            $0.enabled = true
+            $0.customStyles.append(decoded)
+            $0.selectedCustomStyleId = decoded.id
+        }
+        return decoded
+    }
+
+    public func resetAll() {
+        try? FileManager.default.removeItem(at: self.rootDirectory)
+        AyuBankCardSettings.current = AyuBankCardSettings(
+            enabled: false,
+            bankId: "stock",
+            showChangeButton: false,
+            showPaymentLogo: true,
+            showSparkles: true,
+            showSheen: true,
+            syncEnabled: false,
+            customBalanceEnabled: false,
+            customBalanceAmount: 0.0,
+            customStyles: [],
+            selectedCustomStyleId: nil
+        )
+    }
+
+    public static let tgGiftPresets: [AyuBankCardItem] = [
+        AyuBankCardItem(id: "tg_pepe", region: "tg", titleRu: "Plush Pepe", titleEn: "Plush Pepe", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "gloss", colors: AyuBankCardColors(bg: ["#48D878", "#209E4E", "#0E6B32"], tint: "#9CFFBE")),
+        AyuBankCardItem(id: "tg_redo", region: "tg", titleRu: "Redo Crimson", titleEn: "Redo Crimson", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "gloss", colors: AyuBankCardColors(bg: ["#FF5E57", "#CC2222", "#7D1014"], tint: "#FFABA6")),
+        AyuBankCardItem(id: "tg_gold", region: "tg", titleRu: "Midnight Gold", titleEn: "Midnight Gold", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "metal", colors: AyuBankCardColors(bg: ["#F7C948", "#B67E16", "#2A2110"], tint: "#FFE48A")),
+        AyuBankCardItem(id: "tg_cyber", region: "tg", titleRu: "Neon Cyber", titleEn: "Neon Cyber", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "iridescent", colors: AyuBankCardColors(bg: ["#EC4899", "#8B5CF6", "#3B0764"], tint: "#F9A8D4")),
+        AyuBankCardItem(id: "tg_frost", region: "tg", titleRu: "Frost Diamond", titleEn: "Frost Diamond", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "gloss", colors: AyuBankCardColors(bg: ["#67E8F9", "#0284C7", "#0C4A6E"], tint: "#BAE6FD")),
+        AyuBankCardItem(id: "tg_obsidian", region: "tg", titleRu: "Obsidian Matte", titleEn: "Obsidian Matte", subRu: "Стиль подарка • 3D Metal", subEn: "Gift Style • 3D Metal", net: "none", adminOnly: false, hasLogo: true, texture: "", light: false, finish: "matte", colors: AyuBankCardColors(bg: ["#3F3F46", "#18181B", "#09090B"], tint: "#D4D4D8"))
+    ]
 
     public static let builtInCards: [AyuBankCardItem] = [
         AyuBankCardItem(id: "sber", region: "ru", titleRu: "Сбер", titleEn: "SberCard", subRu: "СберКарта • МИР", subEn: "SberCard • MIR", net: "mir", adminOnly: false, hasLogo: false, texture: "/textures/sber.png?v4", light: false, finish: "gloss", colors: AyuBankCardColors(bg: ["#21B842", "#16A035", "#0E822A"], glow: "#7CF586", edge: ["#0D7524", "#2AD650"], rim: ["#108529", "#4BE86D"], tint: "#94FFA5", ink: ["#FFFFFF", "#E6FFFFFF", "#E8F3FFF5", "#F2FFFFFF", "#0A5E1D"], star: "#D8FFFFFF", diamond: [0.78, 1.0, 0.84])),

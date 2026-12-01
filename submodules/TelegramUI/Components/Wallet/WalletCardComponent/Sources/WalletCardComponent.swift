@@ -240,6 +240,7 @@ public final class WalletCardComponent: Component {
         public func setBankCardDesign(
             _ item: AyuBankCardItem?,
             textureImage: UIImage?,
+            textureOpacity: Double = 0.88,
             showPaymentLogo: Bool,
             showSparkles: Bool,
             showSheen: Bool
@@ -271,6 +272,7 @@ public final class WalletCardComponent: Component {
 
             if let textureImage {
                 self.bankTextureView.image = textureImage
+                self.bankTextureView.alpha = CGFloat(min(max(textureOpacity, 0.1), 1.0))
                 self.bankTextureView.isHidden = false
             } else {
                 self.bankTextureView.image = nil
