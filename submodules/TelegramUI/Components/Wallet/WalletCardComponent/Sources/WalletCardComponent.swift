@@ -228,7 +228,9 @@ public final class WalletCardComponent: Component {
         private var styleWaveHit = false
         private var oldGiftPatternLayer: CALayer?
 
+        private let customGradientLayer = CAGradientLayer()
         private let bankTextureView = UIImageView()
+        private let bankChromeView = UIImageView()
         private let paymentLogoView = UIImageView()
         private var bankLightCard = false
         private var bankShowSparkles = true
@@ -236,15 +238,19 @@ public final class WalletCardComponent: Component {
         private var bankDesignId = "stock"
         private var bankNetwork = "none"
         private var bankShowPaymentLogo = true
+        private var isApplyingBankDesign = false
 
         public func setBankCardDesign(
             _ item: AyuBankCardItem?,
             textureImage: UIImage?,
-            textureOpacity: Double = 0.88,
+            textureOpacity: Double = 1.0,
             showPaymentLogo: Bool,
             showSparkles: Bool,
             showSheen: Bool
         ) {
+            self.isApplyingBankDesign = true
+            defer { self.isApplyingBankDesign = false }
+
             let effectsChanged = self.bankShowSparkles != showSparkles || self.bankShowSheen != showSheen
             self.bankShowSparkles = showSparkles
             self.bankShowSheen = showSheen
@@ -255,8 +261,11 @@ public final class WalletCardComponent: Component {
                 self.bankDesignId = "stock"
                 self.bankNetwork = "none"
                 self.bankLightCard = false
+                self.customGradientLayer.isHidden = true
                 self.bankTextureView.image = nil
                 self.bankTextureView.isHidden = true
+                self.bankChromeView.image = nil
+                self.bankChromeView.isHidden = true
                 self.paymentLogoView.image = nil
                 self.paymentLogoView.isHidden = true
                 if wasCustom || effectsChanged {
@@ -270,6 +279,29 @@ public final class WalletCardComponent: Component {
             self.bankNetwork = item.net
             self.bankLightCard = item.light
 
+            let innerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.first) ?? 0x088FEE
+            let midHex = item.colors.bg.count > 1 ? (AyuBankCardCatalogStore.parseHexRGB(item.colors.bg[1]) ?? innerHex) : innerHex
+            let outerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.last) ?? midHex
+            let patternHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.tint) ?? outerHex
+
+            if item.region == "custom" || !item.colors.bg.isEmpty {
+                let isTG = item.region == "tg"
+                self.customGradientLayer.colors = [
+                    UIColor(rgb: innerHex).cgColor,
+                    UIColor(rgb: midHex).cgColor,
+                    UIColor(rgb: outerHex).cgColor
+                ]
+                self.customGradientLayer.locations = [0.0, 0.52, 1.0]
+                self.customGradientLayer.startPoint = CGPoint(x: 0.0, y: 0.0)
+                self.customGradientLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
+                // Keep TG gift presets semi-transparent so the 3D Metal lighting/refraction shines through,
+                // while custom & bank fallback gradients render vivid exact colors.
+                self.customGradientLayer.opacity = isTG ? 0.68 : 0.92
+                self.customGradientLayer.isHidden = false
+            } else {
+                self.customGradientLayer.isHidden = true
+            }
+
             if let textureImage {
                 self.bankTextureView.image = textureImage
                 self.bankTextureView.alpha = CGFloat(min(max(textureOpacity, 0.1), 1.0))
@@ -277,6 +309,19 @@ public final class WalletCardComponent: Component {
             } else {
                 self.bankTextureView.image = nil
                 self.bankTextureView.isHidden = true
+            }
+
+            let isBankCard = item.region != "tg" && item.region != "custom"
+            if isBankCard && textureImage == nil {
+                self.bankChromeView.image = Self.makeRealisticBankChrome(
+                    title: item.titleEn.isEmpty ? item.titleRu : item.titleEn,
+                    lightCard: item.light,
+                    finish: item.finish
+                )
+                self.bankChromeView.isHidden = false
+            } else {
+                self.bankChromeView.image = nil
+                self.bankChromeView.isHidden = true
             }
 
             if showPaymentLogo && !item.hasLogo && item.net != "none" && !item.net.isEmpty {
@@ -287,9 +332,6 @@ public final class WalletCardComponent: Component {
                 self.paymentLogoView.isHidden = true
             }
 
-            let innerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.first) ?? 0x088FEE
-            let outerHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.bg.last) ?? innerHex
-            let patternHex = AyuBankCardCatalogStore.parseHexRGB(item.colors.tint) ?? outerHex
             let style = WalletContext.CardGiftStyle(
                 innerColor: Int32(bitPattern: innerHex),
                 outerColor: Int32(bitPattern: outerHex),
@@ -301,6 +343,83 @@ public final class WalletCardComponent: Component {
             } else if let component = self.component {
                 _ = self.update(component: component, availableSize: self.currentSize, state: EmptyComponentState(), environment: .value, transition: .immediate)
             }
+        }
+
+        private static func makeRealisticBankChrome(title: String, lightCard: Bool, finish: String) -> UIImage? {
+            let size = CGSize(width: 370.0, height: 220.0)
+            return generateImage(size, contextGenerator: { size, ctx in
+                ctx.clear(CGRect(origin: .zero, size: size))
+                let isMetallic = finish == "metal" || finish == "titanium"
+
+                // Subtle diagonal specular sheen across physical card
+                let colors = [
+                    UIColor.white.withAlphaComponent(lightCard ? 0.25 : 0.14).cgColor,
+                    UIColor.white.withAlphaComponent(0.0).cgColor,
+                    UIColor.black.withAlphaComponent(lightCard ? 0.05 : 0.16).cgColor
+                ] as CFArray
+                if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0.0, 0.48, 1.0]) {
+                    ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+                }
+
+                // Metallic EMV chip
+                let chipRect = CGRect(x: 24.0, y: 122.0, width: 38.0, height: 28.0)
+                let chipPath = UIBezierPath(roundedRect: chipRect, cornerRadius: 5.5)
+                ctx.saveGState()
+                ctx.addPath(chipPath.cgPath)
+                ctx.clip()
+                let chipColors = (isMetallic || !lightCard
+                    ? [UIColor(rgb: 0xF5E1A4).cgColor, UIColor(rgb: 0xD4AF37).cgColor, UIColor(rgb: 0x9F7C1E).cgColor]
+                    : [UIColor(rgb: 0xE5E7EB).cgColor, UIColor(rgb: 0xCBD5E1).cgColor, UIColor(rgb: 0x94A3B8).cgColor]) as CFArray
+                if let cgrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: chipColors, locations: [0.0, 0.55, 1.0]) {
+                    ctx.drawLinearGradient(cgrad, start: chipRect.origin, end: CGPoint(x: chipRect.maxX, y: chipRect.maxY), options: [])
+                }
+                ctx.setStrokeColor(UIColor.black.withAlphaComponent(0.28).cgColor)
+                ctx.setLineWidth(0.9)
+                ctx.move(to: CGPoint(x: chipRect.minX + 12.0, y: chipRect.minY))
+                ctx.addLine(to: CGPoint(x: chipRect.minX + 12.0, y: chipRect.maxY))
+                ctx.move(to: CGPoint(x: chipRect.minX + 26.0, y: chipRect.minY))
+                ctx.addLine(to: CGPoint(x: chipRect.minX + 26.0, y: chipRect.maxY))
+                ctx.move(to: CGPoint(x: chipRect.minX, y: chipRect.midY))
+                ctx.addLine(to: CGPoint(x: chipRect.maxX, y: chipRect.midY))
+                ctx.strokePath()
+                ctx.restoreGState()
+
+                // Contactless NFC waves next to chip
+                let waveColor = (lightCard ? UIColor(rgb: 0x1A1D24, alpha: 0.55) : UIColor.white.withAlphaComponent(0.65)).cgColor
+                ctx.setStrokeColor(waveColor)
+                ctx.setLineWidth(1.6)
+                ctx.setLineCap(.round)
+                let waveCenter = CGPoint(x: chipRect.maxX + 11.0, y: chipRect.midY)
+                for r in [CGFloat(5.0), CGFloat(9.0), CGFloat(13.0)] {
+                    ctx.addArc(center: waveCenter, radius: r, startAngle: -.pi / 4.0, endAngle: .pi / 4.0, clockwise: false)
+                    ctx.strokePath()
+                }
+
+                // Bank name badge top-left
+                let inkColor = lightCard ? UIColor(rgb: 0x1A1D24, alpha: 0.88) : UIColor.white.withAlphaComponent(0.92)
+                let titleAttr = NSAttributedString(
+                    string: title.uppercased(),
+                    attributes: [
+                        .font: UIFont.systemFont(ofSize: 13.0, weight: .bold),
+                        .foregroundColor: inkColor,
+                        .kern: 0.8
+                    ]
+                )
+                UIGraphicsPushContext(ctx)
+                titleAttr.draw(at: CGPoint(x: 24.0, y: 20.0))
+
+                // Masked digits above cardholder name
+                let numAttr = NSAttributedString(
+                    string: "••••  4821",
+                    attributes: [
+                        .font: UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold),
+                        .foregroundColor: inkColor.withAlphaComponent(0.72),
+                        .kern: 1.2
+                    ]
+                )
+                numAttr.draw(at: CGPoint(x: 24.0, y: 158.0))
+                UIGraphicsPopContext()
+            })
         }
 
         private static func makePaymentNetworkLogo(net: String, lightCard: Bool) -> UIImage? {
@@ -374,6 +493,9 @@ public final class WalletCardComponent: Component {
             })
         }
         public func setGiftStyle(from: WalletContext.CardGiftStyle?, to: WalletContext.CardGiftStyle?, origin: CGPoint, progress: Double, pattern: UIImage? = nil) {
+            if to == nil && self.bankDesignId != "stock" && !self.isApplyingBankDesign {
+                return
+            }
             CATransaction.begin(); CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
             let changed = self.giftStyle != to
@@ -891,15 +1013,31 @@ public final class WalletCardComponent: Component {
             self.foregroundView.addTarget(self, action: #selector(self.cardPressed), for: .touchUpInside)
             self.addSubview(self.foregroundView)
 
+            self.customGradientLayer.masksToBounds = true
+            self.customGradientLayer.isHidden = true
+            if #available(iOS 13.0, *) {
+                self.customGradientLayer.cornerCurve = .continuous
+            }
+            self.foregroundView.layer.addSublayer(self.customGradientLayer)
+
             self.bankTextureView.isUserInteractionEnabled = false
             self.bankTextureView.contentMode = .scaleAspectFill
             self.bankTextureView.clipsToBounds = true
-            self.bankTextureView.alpha = 0.88
+            self.bankTextureView.alpha = 1.0
             self.bankTextureView.isHidden = true
             if #available(iOS 13.0, *) {
                 self.bankTextureView.layer.cornerCurve = .continuous
             }
             self.foregroundView.addSubview(self.bankTextureView)
+
+            self.bankChromeView.isUserInteractionEnabled = false
+            self.bankChromeView.contentMode = .scaleAspectFill
+            self.bankChromeView.clipsToBounds = true
+            self.bankChromeView.isHidden = true
+            if #available(iOS 13.0, *) {
+                self.bankChromeView.layer.cornerCurve = .continuous
+            }
+            self.foregroundView.addSubview(self.bankChromeView)
 
             self.paymentLogoView.isUserInteractionEnabled = false
             self.paymentLogoView.contentMode = .scaleAspectFit
@@ -1055,8 +1193,12 @@ public final class WalletCardComponent: Component {
             self.scrollShadingLayer.cornerRadius = cornerRadius
             CATransaction.commit()
 
+            self.customGradientLayer.frame = CGRect(origin: .zero, size: size)
+            self.customGradientLayer.cornerRadius = cornerRadius
             self.bankTextureView.frame = CGRect(origin: .zero, size: size)
             self.bankTextureView.layer.cornerRadius = cornerRadius
+            self.bankChromeView.frame = CGRect(origin: .zero, size: size)
+            self.bankChromeView.layer.cornerRadius = cornerRadius
             let logoWidth = 68.0 * scale
             let logoHeight = 26.0 * scale
             self.paymentLogoView.frame = CGRect(

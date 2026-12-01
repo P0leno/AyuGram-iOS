@@ -4066,6 +4066,30 @@ private final class WalletScreenComponent: Component {
             }
             self.giftStickers.update(context: component.context, wallet: component.walletContext,
                 state: self.walletState, card: self.card.view as? WalletCardComponent.View, visible: environment.isVisible)
+
+            if let cardView = self.card.view as? WalletCardComponent.View {
+                let bankSettings = AyuBankCardSettings.current
+                let resolved = AyuBankCardCatalogStore.shared.activeCard(for: bankSettings)
+                if let activeItem = resolved.item {
+                    let texImage = resolved.textureData.flatMap { UIImage(data: $0) }
+                    cardView.setBankCardDesign(
+                        activeItem,
+                        textureImage: texImage,
+                        textureOpacity: resolved.textureOpacity,
+                        showPaymentLogo: bankSettings.showPaymentLogo,
+                        showSparkles: bankSettings.showSparkles,
+                        showSheen: bankSettings.showSheen
+                    )
+                } else {
+                    cardView.setBankCardDesign(
+                        nil,
+                        textureImage: nil,
+                        showPaymentLogo: false,
+                        showSparkles: bankSettings.showSparkles,
+                        showSheen: bankSettings.showSheen
+                    )
+                }
+            }
             return availableSize
         }
     }

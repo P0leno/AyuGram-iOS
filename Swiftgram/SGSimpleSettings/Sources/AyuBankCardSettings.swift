@@ -595,7 +595,7 @@ public final class AyuBankCardCatalogStore {
         }
         if let card = self.card(withId: settings.bankId), card.id != "stock" {
             self.ensureTexture(for: card)
-            return (card, self.cachedTextureData(for: card), 0.90)
+            return (card, self.cachedTextureData(for: card), 1.0)
         }
         return (nil, nil, 0.0)
     }

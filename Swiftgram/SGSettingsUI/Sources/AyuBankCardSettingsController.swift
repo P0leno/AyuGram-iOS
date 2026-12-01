@@ -339,9 +339,10 @@ private final class AyuBankCardArguments {
     }
 }
 
-private final class AyuCardStyleMediaHelper: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
+private final class AyuCardStyleMediaHelper: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate, UIColorPickerViewControllerDelegate {
     var onImagePicked: ((Data) -> Void)?
     var onFilePicked: ((String) -> Void)?
+    var onColorPicked: ((String) -> Void)?
 
     func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
         picker.dismiss(animated: true)
@@ -364,6 +365,22 @@ private final class AyuCardStyleMediaHelper: NSObject, UIImagePickerControllerDe
         if let text = try? String(contentsOf: url, encoding: .utf8) {
             self.onFilePicked?(text)
         }
+    }
+
+    @available(iOS 14.0, *)
+    func colorPickerViewControllerDidSelectColor(_ viewController: UIColorPickerViewController) {
+        self.onColorPicked?(Self.hexString(from: viewController.selectedColor))
+    }
+
+    @available(iOS 14.0, *)
+    func colorPickerViewControllerDidFinish(_ viewController: UIColorPickerViewController) {
+        self.onColorPicked?(Self.hexString(from: viewController.selectedColor))
+    }
+
+    private static func hexString(from color: UIColor) -> String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X", Int(round(min(max(r, 0), 1) * 255)), Int(round(min(max(g, 0), 1) * 255)), Int(round(min(max(b, 0), 1) * 255)))
     }
 }
 
@@ -418,6 +435,33 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
         controllerRef?.view.window?.rootViewController?.present(picker, animated: true)
     }
 
+    let pickColorForStyle: (String, Int, String) -> Void = { styleId, slot, initialHex in
+        let startColor = AyuBankCardCatalogStore.parseHexRGB(initialHex).map { UIColor(rgb: $0) } ?? UIColor(rgb: 0x2ECC71)
+        mediaHelper.onColorPicked = { hex in
+            AyuBankCardSettings.update {
+                if let idx = $0.customStyles.firstIndex(where: { $0.id == styleId }) {
+                    if slot == 0 {
+                        $0.customStyles[idx].innerColor = hex
+                    } else if slot == 1 {
+                        $0.customStyles[idx].outerColor = hex
+                    } else {
+                        $0.customStyles[idx].patternColor = hex
+                    }
+                    $0.enabled = true
+                    $0.selectedCustomStyleId = styleId
+                }
+            }
+            bump()
+        }
+        if #available(iOS 14.0, *) {
+            let picker = UIColorPickerViewController()
+            picker.selectedColor = startColor
+            picker.supportsAlpha = false
+            picker.delegate = mediaHelper
+            controllerRef?.view.window?.rootViewController?.present(picker, animated: true)
+        }
+    }
+
     let args = AyuBankCardArguments(
         setEnabled: { value in
             AyuBankCardSettings.update { $0.enabled = value }
@@ -455,23 +499,26 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
         },
         createCustomStyle: {
             let isRu = isRussianUI()
-            let alert = UIAlertController(
-                title: isRu ? "Новый кастомный стиль" : "New Custom Style",
-                message: isRu ? "Укажите название и цвета (#RRGGBB). После создания можно выбрать фото из галереи." : "Enter name and hex colors (#RRGGBB). You can pick a photo background next.",
-                preferredStyle: .alert
+            let presets: [(String, String, String, Bool)] = [
+                ("Neon Lime & Cyan", "#00F5A0", "#00D9F5", true),
+                ("Sunset Coral", "#FF512F", "#DD2476", false),
+                ("Pastel Lavender", "#E0C3FC", "#8EC5FC", true),
+                ("Royal Violet", "#7F00FF", "#E100FF", false),
+                ("Titanium White", "#F8FAFC", "#CBD5E1", true),
+                ("Carbon Stealth", "#232526", "#0F1012", false),
+                ("Rose Gold", "#F6D365", "#FDA085", true),
+                ("Deep Emerald", "#11998E", "#0B4F3A", false),
+            ]
+            let sheet = UIAlertController(
+                title: isRu ? "Создать кастомный стиль" : "Create Custom Style",
+                message: isRu ? "Выберите способ или готовую палитру. После создания цвета можно точно подкрутить через палитру iOS." : "Pick a creation method or quick palette.",
+                preferredStyle: .actionSheet
             )
-            alert.addTextField { $0.placeholder = isRu ? "Название (напр. My Pepe)" : "Style name" }
-            alert.addTextField { $0.placeholder = "#2ECC71"; $0.text = "#2ECC71" }
-            alert.addTextField { $0.placeholder = "#0E6B32"; $0.text = "#0E6B32" }
-            alert.addAction(UIAlertAction(title: isRu ? "Отмена" : "Cancel", style: .cancel))
-            alert.addAction(UIAlertAction(title: isRu ? "Только цвета" : "Colors only", style: .default) { _ in
-                let name = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let c1 = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "#2ECC71"
-                let c2 = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "#0E6B32"
+            sheet.addAction(UIAlertAction(title: isRu ? "Выбрать цвета на палитре iOS" : "Full iOS Color Picker", style: .default) { _ in
                 let style = AyuCustomCardStyle(
-                    name: name.isEmpty ? "Custom" : name,
-                    innerColor: AyuBankCardCatalogStore.parseHexRGB(c1) != nil ? c1 : "#2ECC71",
-                    outerColor: AyuBankCardCatalogStore.parseHexRGB(c2) != nil ? c2 : "#0E6B32",
+                    name: isRu ? "Мой стиль" : "My Style",
+                    innerColor: "#2ECC71",
+                    outerColor: "#0E6B32",
                     patternColor: "#FFFFFF"
                 )
                 AyuBankCardSettings.update {
@@ -480,15 +527,13 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
                     $0.selectedCustomStyleId = style.id
                 }
                 bump()
+                pickColorForStyle(style.id, 0, style.innerColor)
             })
-            alert.addAction(UIAlertAction(title: isRu ? "Выбрать фото-фон" : "Pick Photo Background", style: .default) { _ in
-                let name = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let c1 = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "#2ECC71"
-                let c2 = alert.textFields?[2].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "#0E6B32"
+            sheet.addAction(UIAlertAction(title: isRu ? "Создать с фото из галереи" : "Create with Photo Background", style: .default) { _ in
                 let style = AyuCustomCardStyle(
-                    name: name.isEmpty ? "Custom Photo" : name,
-                    innerColor: AyuBankCardCatalogStore.parseHexRGB(c1) != nil ? c1 : "#2ECC71",
-                    outerColor: AyuBankCardCatalogStore.parseHexRGB(c2) != nil ? c2 : "#0E6B32",
+                    name: isRu ? "Фото-стиль" : "Photo Style",
+                    innerColor: "#1E293B",
+                    outerColor: "#0F172A",
                     patternColor: "#FFFFFF"
                 )
                 AyuBankCardSettings.update {
@@ -499,7 +544,25 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
                 bump()
                 pickPhotoForStyle(style.id)
             })
-            controllerRef?.view.window?.rootViewController?.present(alert, animated: true)
+            for (title, c1, c2, light) in presets {
+                sheet.addAction(UIAlertAction(title: title, style: .default) { _ in
+                    let style = AyuCustomCardStyle(
+                        name: title,
+                        innerColor: c1,
+                        outerColor: c2,
+                        patternColor: light ? "#1A1D24" : "#FFFFFF",
+                        light: light
+                    )
+                    AyuBankCardSettings.update {
+                        $0.enabled = true
+                        $0.customStyles.append(style)
+                        $0.selectedCustomStyleId = style.id
+                    }
+                    bump()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: isRu ? "Отмена" : "Cancel", style: .cancel))
+            controllerRef?.view.window?.rootViewController?.present(sheet, animated: true)
         },
         importCustomStyle: {
             let isRu = isRussianUI()
@@ -535,7 +598,7 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
         },
         openCustomStyleMenu: { style in
             let isRu = isRussianUI()
-            let sheet = UIAlertController(title: style.name, message: nil, preferredStyle: .actionSheet)
+            let sheet = UIAlertController(title: style.name, message: "\(style.innerColor) → \(style.outerColor)", preferredStyle: .actionSheet)
             sheet.addAction(UIAlertAction(title: isRu ? "Применить стиль" : "Apply Style", style: .default) { _ in
                 AyuBankCardSettings.update {
                     $0.enabled = true
@@ -543,8 +606,49 @@ public func ayuBankCardSettingsController(context: AccountContext) -> ViewContro
                 }
                 bump()
             })
+            sheet.addAction(UIAlertAction(title: isRu ? "Изменить цвет 1 (внутренний)" : "Pick Color 1 (Inner)", style: .default) { _ in
+                pickColorForStyle(style.id, 0, style.innerColor)
+            })
+            sheet.addAction(UIAlertAction(title: isRu ? "Изменить цвет 2 (внешний)" : "Pick Color 2 (Outer)", style: .default) { _ in
+                pickColorForStyle(style.id, 1, style.outerColor)
+            })
+            sheet.addAction(UIAlertAction(title: isRu ? "Изменить цвет узора" : "Pick Pattern Color", style: .default) { _ in
+                pickColorForStyle(style.id, 2, style.patternColor)
+            })
+            sheet.addAction(UIAlertAction(title: style.light ? (isRu ? "Текст: тёмный → светлый" : "Text: Dark → Light") : (isRu ? "Текст: светлый → тёмный" : "Text: Light → Dark"), style: .default) { _ in
+                AyuBankCardSettings.update {
+                    if let idx = $0.customStyles.firstIndex(where: { $0.id == style.id }) {
+                        $0.customStyles[idx].light.toggle()
+                        $0.enabled = true
+                        $0.selectedCustomStyleId = style.id
+                    }
+                }
+                bump()
+            })
+            sheet.addAction(UIAlertAction(title: isRu ? "Платёжная система (\(style.net))" : "Network (\(style.net))", style: .default) { _ in
+                let nets = ["none", "mir", "visa", "visa_infinite", "mastercard", "mastercard_mono", "amex"]
+                let curIdx = nets.firstIndex(of: style.net) ?? 0
+                let nextNet = nets[(curIdx + 1) % nets.count]
+                AyuBankCardSettings.update {
+                    if let idx = $0.customStyles.firstIndex(where: { $0.id == style.id }) {
+                        $0.customStyles[idx].net = nextNet
+                        $0.enabled = true
+                        $0.selectedCustomStyleId = style.id
+                    }
+                }
+                bump()
+            })
             sheet.addAction(UIAlertAction(title: isRu ? "Выбрать фото-фон" : "Set Photo Background", style: .default) { _ in
                 pickPhotoForStyle(style.id)
+            })
+            sheet.addAction(UIAlertAction(title: isRu ? "Убрать фото-фон" : "Remove Photo Background", style: .default) { _ in
+                AyuBankCardCatalogStore.shared.removeCustomBackground(for: style.id)
+                AyuBankCardSettings.update {
+                    if let idx = $0.customStyles.firstIndex(where: { $0.id == style.id }) {
+                        $0.customStyles[idx].backgroundImageBase64 = nil
+                    }
+                }
+                bump()
             })
             sheet.addAction(UIAlertAction(title: isRu ? "Экспорт в буфер (JSON)" : "Copy Style JSON", style: .default) { _ in
                 if let json = AyuBankCardCatalogStore.shared.exportCustomStyleJSON(style) {
