@@ -321,10 +321,12 @@ public final class WalletCardComponent: Component {
                     UIGraphicsPopContext()
                 case "visa", "visa_infinite":
                     let title = net.lowercased() == "visa_infinite" ? "VISA ∞" : "VISA"
+                    let baseFont = UIFont.systemFont(ofSize: 16.0, weight: .black)
+                    let visaFont = baseFont.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: 16.0) } ?? baseFont
                     let textAttr = NSAttributedString(
                         string: title,
                         attributes: [
-                            .font: UIFont.italicSystemFont(ofSize: 16.0, weight: .black),
+                            .font: visaFont,
                             .foregroundColor: lightCard ? UIColor(rgb: 0x1A1F71) : UIColor.white
                         ]
                     )
