@@ -280,7 +280,14 @@ func applyStoredMessageConfirmation(transaction: Transaction, accountPeerId: Pee
     var refreshed: [StoreMessage] = []
     for message in confirmation.existing {
         if case let .Id(id) = message.id, isUnchanged(id) {
-            refreshed.append(message)
+            var updated = message
+            if message.media.contains(where: { $0 is TelegramMediaExpiredContent }),
+               let previous = transaction.getMessage(id),
+               !previous.media.isEmpty,
+               !previous.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+                updated = message.withUpdatedMedia(previous.media)
+            }
+            refreshed.append(updated)
         }
     }
 

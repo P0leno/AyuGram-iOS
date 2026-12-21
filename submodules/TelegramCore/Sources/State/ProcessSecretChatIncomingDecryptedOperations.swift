@@ -304,7 +304,7 @@ func processSecretChatIncomingDecryptedOperations(encryptionProvider: Encryption
                                         ayuGramDeleteRemoteMessages(transaction: transaction, mediaBox: mediaBox, ids: filteredMessageIds)
                                     }
                                 case .clearHistory:
-                                    _internal_clearHistory(transaction: transaction, mediaBox: mediaBox, peerId: peerId, threadId: nil, namespaces: .all)
+                                    ayuGramClearRemoteSecretHistory(transaction: transaction, mediaBox: mediaBox, peerId: peerId)
                                 case let .markMessagesContentAsConsumed(globallyUniqueIds):
                                     var messageIds: [MessageId] = []
                                     for id in globallyUniqueIds {

@@ -40,7 +40,13 @@ R = _StubNamespace()
 
 
 class ApplicationLoader:
-    applicationContext = None
+    from _java_bridge import ApplicationLoaderBridge as _Bridge
+
+    applicationContext = _Bridge.applicationContext
+
+    @staticmethod
+    def getFilesDirFixed():
+        return ApplicationLoader._Bridge.getFilesDirFixed()
 
 
 def copy_to_clipboard(text: Any) -> bool:

@@ -345,9 +345,20 @@ public final class WalletCardComponent: Component {
             }
         }
 
-        private static func makeRealisticBankChrome(title: String, lightCard: Bool, finish: String) -> UIImage? {
+    private static let cacheLock = NSLock()
+    private static var chromeImageCache: [String: UIImage] = [:]
+    private static var paymentLogoCache: [String: UIImage] = [:]
+
+    private static func makeRealisticBankChrome(title: String, lightCard: Bool, finish: String) -> UIImage? {
+            let cacheKey = "\(title)|\(lightCard)|\(finish)"
+            Self.cacheLock.lock()
+            if let cached = Self.chromeImageCache[cacheKey] {
+                Self.cacheLock.unlock()
+                return cached
+            }
+            Self.cacheLock.unlock()
             let size = CGSize(width: 370.0, height: 220.0)
-            return generateImage(size, contextGenerator: { size, ctx in
+            let rendered = generateImage(size, contextGenerator: { size, ctx in
                 ctx.clear(CGRect(origin: .zero, size: size))
                 let isMetallic = finish == "metal" || finish == "titanium"
 
@@ -420,11 +431,27 @@ public final class WalletCardComponent: Component {
                 numAttr.draw(at: CGPoint(x: 24.0, y: 158.0))
                 UIGraphicsPopContext()
             })
+            if let rendered {
+                Self.cacheLock.lock()
+                if Self.chromeImageCache.count > 24 {
+                    Self.chromeImageCache.removeAll(keepingCapacity: true)
+                }
+                Self.chromeImageCache[cacheKey] = rendered
+                Self.cacheLock.unlock()
+            }
+            return rendered
         }
 
         private static func makePaymentNetworkLogo(net: String, lightCard: Bool) -> UIImage? {
+            let cacheKey = "\(net.lowercased())|\(lightCard)"
+            Self.cacheLock.lock()
+            if let cached = Self.paymentLogoCache[cacheKey] {
+                Self.cacheLock.unlock()
+                return cached
+            }
+            Self.cacheLock.unlock()
             let size = CGSize(width: 68.0, height: 26.0)
-            return generateImage(size, contextGenerator: { size, ctx in
+            let rendered = generateImage(size, contextGenerator: { size, ctx in
                 ctx.clear(CGRect(origin: .zero, size: size))
                 let fgColor = lightCard ? UIColor(rgb: 0x1A1D24) : UIColor.white
                 switch net.lowercased() {
@@ -491,6 +518,15 @@ public final class WalletCardComponent: Component {
                     break
                 }
             })
+            if let rendered {
+                Self.cacheLock.lock()
+                if Self.paymentLogoCache.count > 24 {
+                    Self.paymentLogoCache.removeAll(keepingCapacity: true)
+                }
+                Self.paymentLogoCache[cacheKey] = rendered
+                Self.cacheLock.unlock()
+            }
+            return rendered
         }
         public func setGiftStyle(from: WalletContext.CardGiftStyle?, to: WalletContext.CardGiftStyle?, origin: CGPoint, progress: Double, pattern: UIImage? = nil) {
             if to == nil && self.bankDesignId != "stock" && !self.isApplyingBankDesign {

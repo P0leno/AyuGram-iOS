@@ -88,15 +88,27 @@ func ayuGramFlagDeletedChats(transaction: Transaction, retained: [MessageId]) {
 }
 
 /// The kept copies of deleted messages in a chat, oldest first.
-private func ayuGramDeletedCopies(transaction: Transaction, peerId: PeerId) -> [Message] {
+/// Bounded to the newest 5000 messages so opening Deleted Chats on huge histories stays instant.
+private func ayuGramDeletedCopies(transaction: Transaction, peerId: PeerId, limit: Int = 5000) -> [Message] {
     var messages: [Message] = []
-    transaction.scanTopMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, limit: Int.max) { message in
+    transaction.scanTopMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, limit: limit) { message in
         if message.flags.contains(.AyuLocallyDeleted) {
             messages.append(message)
         }
         return true
     }
     return messages.reversed()
+}
+
+private func ayuGramDeletedCopiesCount(transaction: Transaction, peerId: PeerId, limit: Int = 5000) -> Int {
+    var count = 0
+    transaction.scanTopMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, limit: limit) { message in
+        if message.flags.contains(.AyuLocallyDeleted) {
+            count += 1
+        }
+        return true
+    }
+    return count
 }
 
 public extension TelegramEngine {
@@ -107,7 +119,7 @@ public extension TelegramEngine {
             return self.account.postbox.transaction { transaction -> [(chat: AyuGramDeletedChat, peer: EnginePeer?, count: Int)] in
                 return ayuGramLoadDeletedChats(transaction: transaction).chats.sorted(by: { $0.deletedAt > $1.deletedAt }).map { chat in
                     let peerId = PeerId(chat.peerId)
-                    return (chat, transaction.getPeer(peerId).map(EnginePeer.init), ayuGramDeletedCopies(transaction: transaction, peerId: peerId).count)
+                    return (chat, transaction.getPeer(peerId).map(EnginePeer.init), ayuGramDeletedCopiesCount(transaction: transaction, peerId: peerId))
                 }
             }
         }

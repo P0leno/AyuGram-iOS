@@ -896,12 +896,18 @@ private func validateBatch(postbox: Postbox, network: Network, transaction: Tran
                                     }
                                     
                                     transaction.updateMessage(id, update: { currentMessage in
-                                        if updatedTimestamp != timestamp || previousMessage.text != message.text || !areMediaArraysEqual(previousMessage.media, message.media) {
-                                            var updatedLocalTags = message.localTags
+                                        var updatedMessage = message
+                                        if updatedMessage.media.contains(where: { $0 is TelegramMediaExpiredContent }),
+                                           !currentMessage.media.isEmpty,
+                                           !currentMessage.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+                                            updatedMessage = updatedMessage.withUpdatedMedia(currentMessage.media)
+                                        }
+                                        if updatedTimestamp != timestamp || previousMessage.text != updatedMessage.text || !areMediaArraysEqual(previousMessage.media, updatedMessage.media) {
+                                            var updatedLocalTags = updatedMessage.localTags
                                             if currentMessage.localTags.contains(.OutgoingLiveLocation) {
                                                 updatedLocalTags.insert(.OutgoingLiveLocation)
                                             }
-                                            return .update(message.withUpdatedLocalTags(updatedLocalTags))
+                                            return .update(updatedMessage.withUpdatedLocalTags(updatedLocalTags))
                                         } else {
                                             var storeForwardInfo: StoreMessageForwardInfo?
                                             if let forwardInfo = currentMessage.forwardInfo {

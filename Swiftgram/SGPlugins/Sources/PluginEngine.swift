@@ -97,11 +97,18 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     private var loadedIds: Set<String> = []
     private var cachedMenuItems: [AyuPluginMenuItem] = []
     private var activeChatPeerId: Int64 = 0
+    private var settingsCache: [String: [String: Any]] = [:]
+    private var cachedAccountJSON: String?
+    private var cachedAccountJSONTimestamp: TimeInterval = 0
     private var logs: [AyuPluginLogEntry] = []
     private static let maxLogEntries = 3000
     private let logFileQueue = DispatchQueue(label: "io.ayugram.plugins.logfile", qos: .utility)
+    private let settingsIOQueue = DispatchQueue(label: "io.ayugram.plugins.settingsio", qos: .utility)
+    private var pendingLogFlushWorkItem: DispatchWorkItem?
+    private var pendingStatePost = false
     private var started = false
     private var runtimeErrorText: String?
+    private var safeModeCached: Bool = UserDefaults.standard.bool(forKey: SGPluginEngine.safeModeDefaultsKey)
 
     public static func registerWithBridge() {
         AyuPluginBridge.shared.registerHost(SGPluginEngine.shared)
@@ -213,7 +220,18 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     }
 
     private func postStateChanged() {
-        DispatchQueue.main.async {
+        self.stateLock.lock()
+        if self.pendingStatePost {
+            self.stateLock.unlock()
+            return
+        }
+        self.pendingStatePost = true
+        self.stateLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            guard let self else { return }
+            self.stateLock.lock()
+            self.pendingStatePost = false
+            self.stateLock.unlock()
             NotificationCenter.default.post(name: SGPluginEngine.stateDidChangeNotification, object: self)
         }
     }
@@ -236,9 +254,15 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
 
     public var isSafeModeEnabled: Bool {
         get {
-            return UserDefaults.standard.bool(forKey: Self.safeModeDefaultsKey)
+            self.stateLock.lock()
+            let val = self.safeModeCached
+            self.stateLock.unlock()
+            return val
         }
         set {
+            self.stateLock.lock()
+            self.safeModeCached = newValue
+            self.stateLock.unlock()
             UserDefaults.standard.set(newValue, forKey: Self.safeModeDefaultsKey)
             if newValue {
                 self.unloadAllActivePlugins()
@@ -297,7 +321,14 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
 
     public func bindAccountContext(_ context: AnyObject) {
         if let accountContext = context as? AccountContext {
+            let changed = self.activeContext?.account.peerId != accountContext.account.peerId
             self.activeContext = accountContext
+            if changed {
+                self.stateLock.lock()
+                self.cachedAccountJSON = nil
+                self.cachedAccountJSONTimestamp = 0
+                self.stateLock.unlock()
+            }
         }
         self.startIfNeeded()
     }
@@ -408,11 +439,15 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
             guard let self = self, !self.isSafeModeEnabled else {
                 return
             }
+            let enabledRecords = self.allPlugins().filter { $0.enabled }
+            // Skip booting embedded CPython completely when no plugins are enabled.
+            guard !enabledRecords.isEmpty else {
+                return
+            }
             guard self.ensureRuntimeInitializedLocked() else {
                 self.markRuntimeFailureOnEnabledPlugins()
                 return
             }
-            let enabledRecords = self.allPlugins().filter { $0.enabled }
             for record in enabledRecords {
                 let _ = self.loadSinglePluginSync(record: record)
             }
@@ -550,6 +585,7 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
             let removed = self.records.first(where: { $0.id == pluginId })
             self.records.removeAll(where: { $0.id == pluginId })
             self.loadedIds.remove(pluginId)
+            self.settingsCache.removeValue(forKey: pluginId)
             self.saveManifestLocked()
             self.stateLock.unlock()
 
@@ -1021,8 +1057,8 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
             guard let self = self else {
                 return
             }
-            for event in events {
-                let payload: [String: Any] = [
+            let batchPayload: [[String: Any]] = events.map { event in
+                return [
                     "update_name": "receive_message",
                     "account": event.account,
                     "update": [
@@ -1035,8 +1071,8 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
                         "date": event.date,
                     ],
                 ]
-                let _ = self.dispatchPython(command: "dispatch_update_hook", payload: payload)
             }
+            let _ = self.dispatchPython(command: "dispatch_update_hooks_batch", payload: ["events": batchPayload])
         }
     }
 
@@ -1145,10 +1181,25 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     }
 
     public func pythonGetSetting(forPlugin pluginId: String, key: String, defaultJSON: String) -> String {
-        let url = self.settingsURL(for: pluginId)
-        guard let data = try? Data(contentsOf: url),
-              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let value = dict[key] else {
+        self.stateLock.lock()
+        var dict = self.settingsCache[pluginId]
+        self.stateLock.unlock()
+
+        if dict == nil {
+            let url = self.settingsURL(for: pluginId)
+            let loaded = (try? Data(contentsOf: url)).flatMap {
+                try? JSONSerialization.jsonObject(with: $0) as? [String: Any]
+            } ?? [:]
+            self.stateLock.lock()
+            if let existing = self.settingsCache[pluginId] {
+                dict = existing
+            } else {
+                self.settingsCache[pluginId] = loaded
+                dict = loaded
+            }
+            self.stateLock.unlock()
+        }
+        guard let value = dict?[key] else {
             return defaultJSON
         }
         guard let encoded = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed]),
@@ -1161,18 +1212,28 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     public func pythonSetSetting(forPlugin pluginId: String, key: String, valueJSON: String) {
         self.ensureDirectories()
         let url = self.settingsURL(for: pluginId)
-        var dict: [String: Any] = [:]
-        if let existing = try? Data(contentsOf: url),
-           let parsed = try? JSONSerialization.jsonObject(with: existing) as? [String: Any] {
-            dict = parsed
+        guard let valData = valueJSON.data(using: .utf8),
+              let decoded = try? JSONSerialization.jsonObject(with: valData, options: [.fragmentsAllowed]) else {
+            return
         }
-        if let valData = valueJSON.data(using: .utf8),
-           let decoded = try? JSONSerialization.jsonObject(with: valData, options: [.fragmentsAllowed]) {
-            dict[key] = decoded
-        }
-        if JSONSerialization.isValidJSONObject(dict),
-           let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted]) {
-            try? data.write(to: url, options: .atomic)
+        self.stateLock.lock()
+        var dict = self.settingsCache[pluginId] ?? {
+            if let existing = try? Data(contentsOf: url),
+               let parsed = try? JSONSerialization.jsonObject(with: existing) as? [String: Any] {
+                return parsed
+            }
+            return [:]
+        }()
+        dict[key] = decoded
+        self.settingsCache[pluginId] = dict
+        let snapshot = dict
+        self.stateLock.unlock()
+
+        self.settingsIOQueue.async {
+            if JSONSerialization.isValidJSONObject(snapshot),
+               let data = try? JSONSerialization.data(withJSONObject: snapshot, options: []) {
+                try? data.write(to: url, options: .atomic)
+            }
         }
     }
 
@@ -1297,6 +1358,14 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
     }
 
     public func pythonGetCurrentAccountJSON() -> String {
+        let now = Date().timeIntervalSince1970
+        self.stateLock.lock()
+        if let cached = self.cachedAccountJSON, now - self.cachedAccountJSONTimestamp < 30.0 {
+            self.stateLock.unlock()
+            return cached
+        }
+        self.stateLock.unlock()
+
         guard let account = self.activeContext?.account else {
             return "{}"
         }
@@ -1308,6 +1377,12 @@ public final class SGPluginEngine: NSObject, AyuPluginHost, AyuPythonNativeDeleg
         })
         let _ = semaphore.wait(timeout: .now() + .seconds(2))
         disposable.dispose()
+        if resultJSON != "{}" {
+            self.stateLock.lock()
+            self.cachedAccountJSON = resultJSON
+            self.cachedAccountJSONTimestamp = now
+            self.stateLock.unlock()
+        }
         return resultJSON
     }
 }

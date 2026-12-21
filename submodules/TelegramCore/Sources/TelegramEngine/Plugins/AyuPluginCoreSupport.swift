@@ -61,11 +61,22 @@ private func resolveAyuPluginPeerId(transaction: Transaction, rawPeerId: Int64) 
     if rawPeerId < 0 {
         return PeerId(namespace: Namespaces.Peer.CloudGroup, id: PeerId.Id._internalFromInt64Value(-rawPeerId))
     }
+    // Check direct PeerId (when rawPeerId already encodes namespace, e.g. from iOS `peerId.toInt64()`).
     let direct = PeerId(rawPeerId)
     if transaction.getPeer(direct) != nil {
         return direct
     }
-    return PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(rawPeerId))
+    // Fallback: raw positive Telegram user ID from exteraGram/Bot API.
+    let userPeer = PeerId(namespace: Namespaces.Peer.CloudUser, id: PeerId.Id._internalFromInt64Value(rawPeerId))
+    if transaction.getPeer(userPeer) != nil {
+        return userPeer
+    }
+    // Fallback: bare positive channel ID if passed without -100 prefix.
+    let channelPeer = PeerId(namespace: Namespaces.Peer.CloudChannel, id: PeerId.Id._internalFromInt64Value(rawPeerId))
+    if transaction.getPeer(channelPeer) != nil {
+        return channelPeer
+    }
+    return userPeer
 }
 
 private func jsonToAny(_ value: JSON) -> Any {

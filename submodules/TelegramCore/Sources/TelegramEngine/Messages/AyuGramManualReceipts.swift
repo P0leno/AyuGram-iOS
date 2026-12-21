@@ -12,7 +12,15 @@ public func ayuPrivateMediaDisplayMessage(_ message: Message) -> Message? {
           message.flags.contains(.Incoming), message.containsSecretMedia,
           message.id.peerId.namespace == Namespaces.Peer.CloudUser,
           message.id.namespace == Namespaces.Message.Cloud,
-          message.media.contains(where: { $0 is TelegramMediaImage }) else { return nil }
+          message.media.contains(where: { media in
+              if media is TelegramMediaImage {
+                  return true
+              }
+              if let file = media as? TelegramMediaFile {
+                  return file.isVideo && !file.isInstantVideo
+              }
+              return false
+          }) else { return nil }
     let attributes = message.attributes.filter {
         !($0 is AutoclearTimeoutMessageAttribute) && !($0 is AutoremoveTimeoutMessageAttribute)
         && !($0 is ConsumableContentMessageAttribute)

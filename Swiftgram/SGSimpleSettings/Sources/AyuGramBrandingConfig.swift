@@ -30,6 +30,19 @@ public final class AyuGramBrandingConfig {
     }
 
     private let manifest: AyuBrandingManifestPayload
+    private let lock = NSLock()
+    private var cachedCustomAppTitle: String??
+    private var cachedHideClientBranding: Bool?
+    private lazy var cachedBundleDisplayName: String = {
+        if let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+           !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return displayName
+        }
+        if let manifestName = self.manifest.display_name, !manifestName.isEmpty {
+            return manifestName
+        }
+        return "AyuGram"
+    }()
 
     private init() {
         if let url = Bundle.main.url(forResource: "branding", withExtension: "json"),
@@ -43,27 +56,34 @@ public final class AyuGramBrandingConfig {
 
     /// The Home Screen display name compiled into Info.plist.
     public var bundleDisplayName: String {
-        if let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
-           !displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return displayName
-        }
-        if let manifestName = self.manifest.display_name, !manifestName.isEmpty {
-            return manifestName
-        }
-        return "AyuGram"
+        return self.cachedBundleDisplayName
     }
 
     /// Optional device-local override for the in-app header title shown inside AyuGram Settings.
     public var customAppTitle: String? {
         get {
+            self.lock.lock()
+            if let cached = self.cachedCustomAppTitle {
+                self.lock.unlock()
+                return cached
+            }
+            self.lock.unlock()
             let value = UserDefaults.standard.string(forKey: DefaultsKey.customAppTitle)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return value?.isEmpty == true ? nil : value
+            let resolved = value?.isEmpty == true ? nil : value
+            self.lock.lock()
+            self.cachedCustomAppTitle = .some(resolved)
+            self.lock.unlock()
+            return resolved
         }
         set {
             let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let trimmed, !trimmed.isEmpty {
-                UserDefaults.standard.set(trimmed, forKey: DefaultsKey.customAppTitle)
+            let resolved = trimmed?.isEmpty == true ? nil : trimmed
+            self.lock.lock()
+            self.cachedCustomAppTitle = .some(resolved)
+            self.lock.unlock()
+            if let resolved {
+                UserDefaults.standard.set(resolved, forKey: DefaultsKey.customAppTitle)
             } else {
                 UserDefaults.standard.removeObject(forKey: DefaultsKey.customAppTitle)
             }
@@ -74,12 +94,27 @@ public final class AyuGramBrandingConfig {
     /// When enabled, client-specific subtitle/version branding hints are minimized in settings.
     public var hideClientBranding: Bool {
         get {
-            if UserDefaults.standard.object(forKey: DefaultsKey.hideClientBranding) == nil {
-                return self.manifest.hide_client_branding ?? false
+            self.lock.lock()
+            if let cached = self.cachedHideClientBranding {
+                self.lock.unlock()
+                return cached
             }
-            return UserDefaults.standard.bool(forKey: DefaultsKey.hideClientBranding)
+            self.lock.unlock()
+            let resolved: Bool
+            if UserDefaults.standard.object(forKey: DefaultsKey.hideClientBranding) == nil {
+                resolved = self.manifest.hide_client_branding ?? false
+            } else {
+                resolved = UserDefaults.standard.bool(forKey: DefaultsKey.hideClientBranding)
+            }
+            self.lock.lock()
+            self.cachedHideClientBranding = resolved
+            self.lock.unlock()
+            return resolved
         }
         set {
+            self.lock.lock()
+            self.cachedHideClientBranding = newValue
+            self.lock.unlock()
             UserDefaults.standard.set(newValue, forKey: DefaultsKey.hideClientBranding)
             NotificationCenter.default.post(name: Self.didChange, object: self)
         }

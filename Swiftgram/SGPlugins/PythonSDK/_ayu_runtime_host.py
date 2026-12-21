@@ -545,6 +545,12 @@ def unload_plugin(plugin_id: str) -> dict[str, Any]:
         entry = _PLUGINS.pop(plugin_id, None)
         _ACTION_CALLBACKS.pop(plugin_id, None)
         _METHOD_HOOKS.pop(plugin_id, None)
+        _LOADING_DIAGNOSTICS.pop(plugin_id, None)
+        resolved_id = entry.get("metadata", {}).get("id") if entry else None
+        if resolved_id and resolved_id != plugin_id:
+            _ACTION_CALLBACKS.pop(resolved_id, None)
+            _METHOD_HOOKS.pop(resolved_id, None)
+            _LOADING_DIAGNOSTICS.pop(resolved_id, None)
     if entry is None:
         return {"ok": True, "was_loaded": False}
 
@@ -555,7 +561,15 @@ def unload_plugin(plugin_id: str) -> dict[str, Any]:
         error_msg = f"{type(exc).__name__}: {exc}"
         log("error", plugin_id, f"Unload error: {error_msg}")
 
-    sys.modules.pop(entry["module_name"], None)
+    mod_name = entry["module_name"]
+    sys.modules.pop(mod_name, None)
+    # Also evict submodules of unpacked `.elyx` packages so reloading picks up changes cleanly.
+    if "." in mod_name:
+        root_pkg = mod_name.split(".", 1)[0]
+        if root_pkg and root_pkg not in ("ui", "java", "packaging", "extera_utils"):
+            for key in list(sys.modules.keys()):
+                if key == root_pkg or key.startswith(root_pkg + "."):
+                    sys.modules.pop(key, None)
     log("info", plugin_id, "Unloaded plugin")
     return {"ok": error_msg == "", "was_loaded": True, "error": error_msg}
 
@@ -679,7 +693,22 @@ def dispatch_update_hook(update_name: str, account: int, update_payload: dict[st
 
     current = HookParams(update_payload)
     for entry in _iter_active_entries():
+        plugin_id = entry["id"]
         instance = entry["instance"]
+        resolved_id = entry.get("metadata", {}).get("id") or plugin_id
+        with _LOCK:
+            recv_hooks = list(_METHOD_HOOKS.get(plugin_id, {}).get("receive_message", []))
+            if resolved_id != plugin_id:
+                recv_hooks.extend(_METHOD_HOOKS.get(resolved_id, {}).get("receive_message", []))
+        for mh in recv_hooks:
+            try:
+                param_obj = HookParams({"account": account, "args": [current], "thisObject": None, "result": None})
+                fn = getattr(mh, "before_hooked_method", None)
+                if callable(fn) and _check_method_hook_filters(fn, param_obj):
+                    fn(param_obj)
+            except Exception as exc:
+                log("error", plugin_id, f"MethodHook receive_message failed: {exc}\n{traceback.format_exc()}")
+
         if not instance._ayu_wants_update(update_name):
             continue
         try:
@@ -695,8 +724,21 @@ def dispatch_update_hook(update_name: str, account: int, update_payload: dict[st
                     if res.strategy == base_plugin.HookStrategy.MODIFY_FINAL:
                         return {"action": "modify", "update": current.to_serializable()}
         except Exception as exc:
-            log("error", entry["id"], f"on_update_hook failed: {exc}\n{traceback.format_exc()}")
+            log("error", plugin_id, f"on_update_hook failed: {exc}\n{traceback.format_exc()}")
     return {"action": "default", "update": current.to_serializable()}
+
+
+def dispatch_update_hooks_batch(events: list[dict[str, Any]]) -> dict[str, Any]:
+    """Batch-deliver multiple incoming update events in one GIL/JSON roundtrip."""
+    processed = 0
+    for item in events:
+        dispatch_update_hook(
+            str(item.get("update_name", "receive_message")),
+            int(item.get("account", 0)),
+            dict(item.get("update") or {}),
+        )
+        processed += 1
+    return {"ok": True, "processed": processed}
 
 
 def export_settings_schema(plugin_id: str) -> list[dict[str, Any]]:
@@ -759,7 +801,10 @@ def apply_setting_change(plugin_id: str, key: str, value: Any) -> dict[str, Any]
     with _LOCK:
         entry = _PLUGINS.get(plugin_id)
         cb = _ACTION_CALLBACKS.get(plugin_id, {}).get(f"change:{key}")
-    set_setting(plugin_id, key, value)
+    storage_id = entry["instance"]._ayu_plugin_id if entry is not None and entry["instance"]._ayu_plugin_id else plugin_id
+    set_setting(storage_id, key, value)
+    if storage_id != plugin_id:
+        set_setting(plugin_id, key, value)
 
     if entry is None:
         return {"ok": True}
@@ -887,6 +932,8 @@ def dispatch_json(command: str, payload_json: str) -> str:
                 int(payload.get("account", 0)),
                 dict(payload.get("update", {})),
             )
+        elif command == "dispatch_update_hooks_batch":
+            res = dispatch_update_hooks_batch(list(payload.get("events") or []))
         elif command == "export_settings_schema":
             res = {"ok": True, "items": export_settings_schema(payload["plugin_id"])}
         elif command == "apply_setting_change":

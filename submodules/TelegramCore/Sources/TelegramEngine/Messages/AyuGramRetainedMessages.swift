@@ -46,10 +46,12 @@ func ayuGramDeleteRemoteMessages(transaction: Transaction, mediaBox: MediaBox, i
     guard !ids.isEmpty else { return }
     let recorded = ayuGramRecordHistory(transaction: transaction, mediaBox: mediaBox, ids: ids, event: "deleted")
     var retained: [StoreMessage] = []
+    var retainedIds = Set<MessageId>()
     // Every chat keeps its deleted messages; only the selected chats are also listed in Message history.
     let keepAll = AyuGramSettings.shared.snapshot.messageHistory
     for id in ids where recorded.contains(id) || (keepAll && ayuGramIsRetainable(transaction: transaction, id: id)) {
         guard let message = transaction.getMessage(id) else { continue }
+        retainedIds.insert(id)
         // A kept copy of a one-time or timer message must not expire again.
         var attributes = message.attributes.filter { !($0 is AyuHistoryMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute || $0 is AutoclearTimeoutMessageAttribute) }
         attributes.append(AyuHistoryMessageAttribute(originalText: message.ayuHistory?.originalText ?? message.text, editedAt: message.ayuHistory?.editedAt, deletedAt: message.ayuHistory?.deletedAt ?? Int32(Date().timeIntervalSince1970)))
@@ -59,8 +61,18 @@ func ayuGramDeleteRemoteMessages(transaction: Transaction, mediaBox: MediaBox, i
         flags.remove(.ReactionsArePossible)
         retained.append(StoreMessage(id: .Id(id), customStableId: message.stableId, globallyUniqueId: message.globallyUniqueId, groupingKey: message.groupingKey, threadId: message.threadId, timestamp: message.timestamp, flags: flags, tags: [], globalTags: [], localTags: [], forwardInfo: message.forwardInfo.map(StoreMessageForwardInfo.init), authorId: message.author?.id, text: message.text, attributes: attributes, media: ayuGramKeptMedia(mediaBox: mediaBox, media: ayuGramRetainedMedia(transaction: transaction, mediaBox: mediaBox, message: message))))
     }
-    _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids, manualAddMessageThreadStatsDifference: manualAddMessageThreadStatsDifference)
-    let _ = transaction.addMessages(retained, location: .Random)
+    let retainedList = Array(retainedIds)
+    let unretainedList = ids.filter { !retainedIds.contains($0) }
+    if !retainedList.isEmpty {
+        // Preserve cached media for retained messages (especially secret chats) so kept copies stay viewable.
+        _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: retainedList, deleteMedia: false, manualAddMessageThreadStatsDifference: manualAddMessageThreadStatsDifference)
+    }
+    if !unretainedList.isEmpty {
+        _internal_deleteMessages(transaction: transaction, mediaBox: mediaBox, ids: unretainedList, deleteMedia: true, manualAddMessageThreadStatsDifference: manualAddMessageThreadStatsDifference)
+    }
+    if !retained.isEmpty {
+        let _ = transaction.addMessages(retained, location: .Random)
+    }
     ayuGramNoteKeptPeers(transaction: transaction, peerIds: Set(retained.compactMap { message -> PeerId? in
         if case let .Id(id) = message.id {
             return id.peerId
@@ -73,6 +85,44 @@ func ayuGramDeleteRemoteMessages(transaction: Transaction, mediaBox: MediaBox, i
         }
         return nil
     })
+}
+
+/// Retains stored messages in a remote range deletion (`minAvailableMessageId`, secret chat clearHistory)
+/// instead of silently purging them when Save Deleted Messages is active.
+func ayuGramDeleteRemoteMessagesInRange(transaction: Transaction, mediaBox: MediaBox, peerId: PeerId, namespace: MessageId.Namespace, minId: MessageId.Id, maxId: MessageId.Id) {
+    if AyuGramSettings.shared.snapshot.messageHistory, minId <= maxId {
+        let rangeIds = transaction.messageIdsInRange(peerId: peerId, namespace: namespace, range: minId ... maxId, limit: 5000, fromUpperBound: true)
+        if !rangeIds.isEmpty {
+            ayuGramLogDeletion(transaction: transaction, source: "range", ids: rangeIds)
+            ayuGramDeleteRemoteMessages(transaction: transaction, mediaBox: mediaBox, ids: rangeIds)
+            return
+        }
+    }
+    var resourceIds: [MediaResourceId] = []
+    transaction.deleteMessagesInRange(peerId: peerId, namespace: namespace, minId: minId, maxId: maxId, forEachMedia: { media in
+        addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
+    })
+    if !resourceIds.isEmpty {
+        let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
+    }
+}
+
+func ayuGramClearRemoteSecretHistory(transaction: Transaction, mediaBox: MediaBox, peerId: PeerId) {
+    guard AyuGramSettings.shared.snapshot.messageHistory else {
+        _internal_clearHistory(transaction: transaction, mediaBox: mediaBox, peerId: peerId, threadId: nil, namespaces: .all)
+        return
+    }
+    var ids: [MessageId] = []
+    transaction.withAllMessages(peerId: peerId, { message in
+        if !message.flags.contains(.AyuLocallyDeleted) && message.ayuHistory?.deletedAt == nil {
+            ids.append(message.id)
+        }
+        return true
+    })
+    if !ids.isEmpty {
+        ayuGramLogDeletion(transaction: transaction, source: "secret clearHistory", ids: ids)
+        ayuGramDeleteRemoteMessages(transaction: transaction, mediaBox: mediaBox, ids: ids)
+    }
 }
 
 func ayuGramRecordEdit(transaction: Transaction, mediaBox: MediaBox, id: MessageId, updated: StoreMessage) -> AyuHistoryMessageAttribute? {

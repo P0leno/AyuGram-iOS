@@ -433,9 +433,12 @@ static NSString *JSONErrorString(NSString *message) {
     PyGILState_STATE gilState = PyGILState_Ensure();
     NSString *response = nil;
 
-    PyObject *dispatchFunc = PyObject_GetAttrString(_hostModule, "dispatch_json");
+    static PyObject *cachedDispatchFunc = NULL;
+    if (cachedDispatchFunc == NULL) {
+        cachedDispatchFunc = PyObject_GetAttrString(_hostModule, "dispatch_json");
+    }
+    PyObject *dispatchFunc = cachedDispatchFunc;
     if (dispatchFunc == NULL || !PyCallable_Check(dispatchFunc)) {
-        Py_XDECREF(dispatchFunc);
         PyErr_Clear();
         PyGILState_Release(gilState);
         return JSONErrorString(@"_ayu_runtime_host.dispatch_json unavailable");
@@ -444,7 +447,6 @@ static NSString *JSONErrorString(NSString *message) {
     const char *cmdCStr = [command UTF8String] ?: "";
     const char *payloadCStr = [payloadJSON UTF8String] ?: "{}";
     PyObject *pyResult = PyObject_CallFunction(dispatchFunc, "ss", cmdCStr, payloadCStr);
-    Py_DECREF(dispatchFunc);
 
     if (pyResult == NULL) {
         PyObject *ptype = NULL, *pvalue = NULL, *ptraceback = NULL;

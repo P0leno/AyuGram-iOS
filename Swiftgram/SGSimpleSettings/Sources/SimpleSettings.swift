@@ -51,40 +51,32 @@ public class SGSimpleSettings {
     }
     
     private func preCacheValues() {
-        // let dispatchGroup = DispatchGroup()
-
-        let tasks = [
-//            { let _ = self.allChatsFolderPositionOverride },
-            { let _ = self.tabBarSearchEnabled },
-            { let _ = self.allChatsHidden },
-            { let _ = self.hideTabBar },
-            { let _ = self.bottomTabStyle },
-            { let _ = self.compactChatList },
-            { let _ = self.chatListLines },
-            { let _ = self.compactFolderNames },
-            { let _ = self.disableSwipeToRecordStory },
-            { let _ = self.rememberLastFolder },
-            { let _ = self.quickTranslateButton },
-            { let _ = self.stickerSize },
-            { let _ = self.stickerTimestamp },
-            { let _ = self.hideReactions },
-            { let _ = self.disableGalleryCamera },
-            { let _ = self.disableSendAsButton },
-            { let _ = self.disableSnapDeletionEffect },
-            { let _ = self.startTelescopeWithRearCam },
-            { let _ = self.hideRecordingButton },
-            { let _ = self.inputToolbar },
-            { let _ = self.dismissedSGSuggestions },
-            { let _ = self.customAppBadge }
-        ]
-
-        tasks.forEach { task in
-            DispatchQueue.global(qos: .background).async(/*group: dispatchGroup*/) {
-                task()
-            }
+        DispatchQueue.global(qos: .background).async {
+            let _ = self.tabBarSearchEnabled
+            let _ = self.allChatsHidden
+            let _ = self.hideTabBar
+            let _ = self.bottomTabStyle
+            let _ = self.compactChatList
+            let _ = self.chatListLines
+            let _ = self.compactFolderNames
+            let _ = self.disableSwipeToRecordStory
+            let _ = self.rememberLastFolder
+            let _ = self.quickTranslateButton
+            let _ = self.stickerSize
+            let _ = self.stickerTimestamp
+            let _ = self.hideReactions
+            let _ = self.disableGalleryCamera
+            let _ = self.disableSendAsButton
+            let _ = self.disableSnapDeletionEffect
+            let _ = self.startTelescopeWithRearCam
+            let _ = self.hideRecordingButton
+            let _ = self.inputToolbar
+            let _ = self.dismissedSGSuggestions
+            let _ = self.customAppBadge
+            let _ = self.ayuGram.snapshot
+            let _ = self.ayuGram.extra
+            let _ = AyuGramAppearance.shared.settings
         }
-
-        // dispatchGroup.notify(queue: DispatchQueue.main) {}
     }
     
     public func synchronizeShared() {

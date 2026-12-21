@@ -321,7 +321,14 @@ public func chatMessageGalleryControllerData(
                 gallery.temporaryDoNotWaitForReady = autoplayingVideo
                 return .gallery(.single(gallery))
             } else if let displayMessage = ayuPrivateMediaDisplayMessage(message) {
-                let gallery = GalleryController(context: context, source: .standaloneMessage(displayMessage, mediaSubject), invertItemOrder: reverseMessageGalleryOrder, streamSingleVideo: false, fromPlayingVideo: false, landscape: false, timecode: nil, synchronousLoad: synchronousLoad, replaceRootController: { [weak navigationController] controller, ready in
+                var streamVideo = false
+                for media in message.media {
+                    if let file = media as? TelegramMediaFile, file.isVideo, !file.isInstantVideo {
+                        streamVideo = true
+                        break
+                    }
+                }
+                let gallery = GalleryController(context: context, source: .standaloneMessage(displayMessage, mediaSubject), invertItemOrder: reverseMessageGalleryOrder, streamSingleVideo: streamVideo, fromPlayingVideo: false, landscape: false, timecode: nil, synchronousLoad: synchronousLoad, replaceRootController: { [weak navigationController] controller, ready in
                     navigationController?.replaceTopController(controller, animated: false, ready: ready)
                 }, baseNavigationController: navigationController, actionInteraction: nil)
                 return .gallery(.single(gallery))

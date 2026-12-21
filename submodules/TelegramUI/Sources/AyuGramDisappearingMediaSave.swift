@@ -64,12 +64,16 @@ func ayuGramSaveDisappearingMedia(context: AccountContext, message: EngineMessag
     switch media {
     case let .image(image):
         let _ = (saveToCameraRoll(context: context, userLocation: userLocation, mediaReference: ImageMediaReference.message(message: MessageReference(message._asMessage()), media: image).abstract)
-        |> deliverOnMainQueue).startStandalone(completed: {
+        |> filter { $0 >= 1.0 }
+        |> take(1)
+        |> deliverOnMainQueue).startStandalone(next: { _ in
             saved(false)
         })
     case let .video(file):
         let _ = (saveToCameraRoll(context: context, userLocation: userLocation, mediaReference: FileMediaReference.message(message: MessageReference(message._asMessage()), media: file).abstract)
-        |> deliverOnMainQueue).startStandalone(completed: {
+        |> filter { $0 >= 1.0 }
+        |> take(1)
+        |> deliverOnMainQueue).startStandalone(next: { _ in
             saved(true)
         })
     case let .voice(file):

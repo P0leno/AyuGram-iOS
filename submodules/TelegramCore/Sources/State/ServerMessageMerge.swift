@@ -43,6 +43,11 @@ func mergedServerMessageUpdate(previous previousMessage: Message, updated messag
     var updatedMedia = message.media
     if let previousPaidContent = previousMessage.media.first(where: { $0 is TelegramMediaPaidContent }) as? TelegramMediaPaidContent, case .full = previousPaidContent.extendedMedia.first {
         updatedMedia = previousMessage.media
+    } else if message.media.contains(where: { $0 is TelegramMediaExpiredContent }),
+              !previousMessage.media.isEmpty,
+              !previousMessage.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+        // AyuGram: never overwrite a locally stored view-once/timer photo, video or voice with TelegramMediaExpiredContent.
+        updatedMedia = previousMessage.media
     }
 
     return message.withUpdatedLocalTags(updatedLocalTags).withUpdatedFlags(updatedFlags).withUpdatedAttributes(updatedAttributes).withUpdatedMedia(updatedMedia)

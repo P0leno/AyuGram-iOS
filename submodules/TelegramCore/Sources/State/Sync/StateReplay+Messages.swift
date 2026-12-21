@@ -294,13 +294,7 @@ extension ReplayContext {
         if let message = transaction.getMessage(id) {
             updatePeerChatInclusionWithMinTimestamp(transaction: transaction, id: id.peerId, minTimestamp: message.timestamp, forceRootGroupIfNotExists: false)
         }
-        var resourceIds: [MediaResourceId] = []
-        transaction.deleteMessagesInRange(peerId: id.peerId, namespace: id.namespace, minId: 1, maxId: id.id, forEachMedia: { media in
-            addMessageMediaResourceIdsToRemove(media: media, resourceIds: &resourceIds)
-        })
-        if !resourceIds.isEmpty {
-            let _ = mediaBox.removeCachedResources(Array(Set(resourceIds)), force: true).start()
-        }
+        ayuGramDeleteRemoteMessagesInRange(transaction: transaction, mediaBox: mediaBox, peerId: id.peerId, namespace: id.namespace, minId: 1, maxId: id.id)
     }
     
     func applyEditMessage(_ id: MessageId, _ message: StoreMessage) {

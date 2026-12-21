@@ -215,15 +215,33 @@ public struct AyuBankCardSettings: Codable, Equatable {
         self.selectedCustomStyleId = try c.decodeIfPresent(String.self, forKey: .selectedCustomStyleId)
     }
 
+    private static let cacheLock = NSLock()
+    private static var cachedCurrent: AyuBankCardSettings?
+
     public static var current: AyuBankCardSettings {
         get {
-            guard let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
-                  let decoded = try? JSONDecoder().decode(AyuBankCardSettings.self, from: data) else {
-                return AyuBankCardSettings()
+            Self.cacheLock.lock()
+            if let cached = Self.cachedCurrent {
+                Self.cacheLock.unlock()
+                return cached
             }
+            Self.cacheLock.unlock()
+            let decoded: AyuBankCardSettings
+            if let data = UserDefaults.standard.data(forKey: Self.defaultsKey),
+               let parsed = try? JSONDecoder().decode(AyuBankCardSettings.self, from: data) {
+                decoded = parsed
+            } else {
+                decoded = AyuBankCardSettings()
+            }
+            Self.cacheLock.lock()
+            Self.cachedCurrent = decoded
+            Self.cacheLock.unlock()
             return decoded
         }
         set {
+            Self.cacheLock.lock()
+            Self.cachedCurrent = newValue
+            Self.cacheLock.unlock()
             if let data = try? JSONEncoder().encode(newValue) {
                 UserDefaults.standard.set(data, forKey: Self.defaultsKey)
             }
@@ -264,17 +282,15 @@ public final class AyuBankCardSyncCache {
 
     private let lock = NSLock()
     private var records: [Int64: AyuBankCardSyncRecord] = [:]
+    private let fileURL: URL
 
     private init() {
-        self.load()
-    }
-
-    private var fileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let dir = base.appendingPathComponent("AyuGramBankCards", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("sync_cache_v1.json")
+        self.fileURL = dir.appendingPathComponent("sync_cache_v1.json")
+        self.load()
     }
 
     private func load() {
@@ -394,29 +410,26 @@ public final class AyuBankCardCatalogStore {
     private let lock = NSLock()
     private var baseURLString: String = AyuBankCardCatalogStore.defaultBaseURL
     private var items: [AyuBankCardItem] = AyuBankCardCatalogStore.builtInCards
+    private var itemsById: [String: AyuBankCardItem] = Dictionary(uniqueKeysWithValues: AyuBankCardCatalogStore.builtInCards.map { ($0.id, $0) })
     private var loadingTextures: Set<String> = []
     private var isFetchingCatalog = false
+    private let rootDirectory: URL
+    private let texturesDirectory: URL
+    private let textureDataCache = NSCache<NSString, NSData>()
 
     private init() {
-        self.loadCachedCatalog()
-    }
-
-    private var rootDirectory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let dir = base.appendingPathComponent("AyuGramBankCards", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
+        let root = base.appendingPathComponent("AyuGramBankCards", isDirectory: true)
+        let textures = root.appendingPathComponent("textures", isDirectory: true)
+        try? FileManager.default.createDirectory(at: textures, withIntermediateDirectories: true)
+        self.rootDirectory = root
+        self.texturesDirectory = textures
+        self.loadCachedCatalog()
     }
 
     private var catalogFileURL: URL {
         return self.rootDirectory.appendingPathComponent("catalog_v1.json")
-    }
-
-    private var texturesDirectory: URL {
-        let dir = self.rootDirectory.appendingPathComponent("textures", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
     }
 
     public var cards: [AyuBankCardItem] {
@@ -429,7 +442,7 @@ public final class AyuBankCardCatalogStore {
     public func card(withId id: String) -> AyuBankCardItem? {
         let target = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         self.lock.lock()
-        let match = self.items.first(where: { $0.id == target })
+        let match = self.itemsById[target]
         self.lock.unlock()
         return match
     }
@@ -440,8 +453,10 @@ public final class AyuBankCardCatalogStore {
               !payload.cards.isEmpty else {
             return
         }
+        let indexed = Dictionary(uniqueKeysWithValues: payload.cards.map { ($0.id, $0) })
         self.lock.lock()
         self.items = payload.cards
+        self.itemsById = indexed
         if let base = payload.base_url, !base.isEmpty {
             self.baseURLString = base
         }
@@ -473,8 +488,10 @@ public final class AyuBankCardCatalogStore {
                 return
             }
             try? data.write(to: self.catalogFileURL, options: .atomic)
+            let indexed = Dictionary(uniqueKeysWithValues: payload.cards.map { ($0.id, $0) })
             self.lock.lock()
             self.items = payload.cards
+            self.itemsById = indexed
             if let base = payload.base_url, !base.isEmpty {
                 self.baseURLString = base
             }
@@ -494,7 +511,15 @@ public final class AyuBankCardCatalogStore {
         guard !card.texture.isEmpty else {
             return nil
         }
-        return try? Data(contentsOf: self.textureFileURL(for: card.id))
+        let key = card.id as NSString
+        if let cached = self.textureDataCache.object(forKey: key) {
+            return cached as Data
+        }
+        guard let data = try? Data(contentsOf: self.textureFileURL(for: card.id)) else {
+            return nil
+        }
+        self.textureDataCache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
     }
 
     public func ensureTexture(for card: AyuBankCardItem) {
@@ -566,6 +591,8 @@ public final class AyuBankCardCatalogStore {
     }
 
     public func saveCustomBackground(_ data: Data, for styleId: String) {
+        let key = "custom_\(styleId)" as NSString
+        self.textureDataCache.setObject(data as NSData, forKey: key, cost: data.count)
         try? data.write(to: self.customBackgroundFileURL(for: styleId), options: .atomic)
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.textureDidLoadNotification, object: "custom_\(styleId)")
@@ -573,10 +600,19 @@ public final class AyuBankCardCatalogStore {
     }
 
     public func loadCustomBackground(for styleId: String) -> Data? {
-        return try? Data(contentsOf: self.customBackgroundFileURL(for: styleId))
+        let key = "custom_\(styleId)" as NSString
+        if let cached = self.textureDataCache.object(forKey: key) {
+            return cached as Data
+        }
+        guard let data = try? Data(contentsOf: self.customBackgroundFileURL(for: styleId)) else {
+            return nil
+        }
+        self.textureDataCache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
     }
 
     public func removeCustomBackground(for styleId: String) {
+        self.textureDataCache.removeObject(forKey: "custom_\(styleId)" as NSString)
         try? FileManager.default.removeItem(at: self.customBackgroundFileURL(for: styleId))
     }
 
@@ -635,7 +671,9 @@ public final class AyuBankCardCatalogStore {
     }
 
     public func resetAll() {
+        self.textureDataCache.removeAllObjects()
         try? FileManager.default.removeItem(at: self.rootDirectory)
+        try? FileManager.default.createDirectory(at: self.texturesDirectory, withIntermediateDirectories: true)
         AyuBankCardSettings.current = AyuBankCardSettings(
             enabled: false,
             bankId: "stock",

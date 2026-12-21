@@ -37,6 +37,28 @@ private func archiveDirectory(_ mediaBox: MediaBox) -> URL {
     URL(fileURLWithPath: mediaBox.basePath, isDirectory: true).appendingPathComponent("ayu-message-archive", isDirectory: true)
 }
 
+private let ayuGramCleanupQueue = DispatchQueue(label: "io.ayugram.history.cleanup", qos: .utility)
+
+private func ensureExcludedDirectory(_ directory: URL) {
+    if !FileManager.default.fileExists(atPath: directory.path) {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var excluded = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
+    }
+}
+
+private func ayuGramFastCloneOrCopy(from sourceURL: URL, to destinationURL: URL) throws {
+    // Hardlink first (O(1) zero-copy on APFS, survives MediaBox cache eviction because the inode remains linked),
+    // falling back to copyItem if linking fails across volumes.
+    do {
+        try FileManager.default.linkItem(at: sourceURL, to: destinationURL)
+    } catch {
+        try FileManager.default.copyItem(at: sourceURL, to: destinationURL)
+    }
+}
+
 private func archiveFile(_ mediaBox: MediaBox, name: String) -> URL? {
     guard !name.isEmpty, name == URL(fileURLWithPath: name).lastPathComponent, !name.contains("..") else { return nil }
     return archiveDirectory(mediaBox).appendingPathComponent(name)
@@ -53,24 +75,36 @@ private func pruneHistory(_ history: inout AyuGramHistory, transaction: Transact
     let deletedChats = ayuGramDeletedChatPeers(transaction: transaction)
     let expired = Set(previous.filter { $0.event == "deleted" && $0.timestamp < threshold && !deletedChats.contains($0.peerId) }.map { MessageId(peerId: PeerId($0.peerId), namespace: Namespaces.Message.Cloud, id: $0.messageId) }).subtracting(retained)
     let tombstones = expired.filter { transaction.getMessage($0)?.ayuHistory?.deletedAt != nil }
-    transaction.deleteMessages(Array(tombstones), forEachMedia: { _ in })
+    if !tombstones.isEmpty {
+        transaction.deleteMessages(Array(tombstones), forEachMedia: { _ in })
+    }
     let editedBefore = Set(previous.filter { $0.event == "edited" }.map { MessageId(peerId: PeerId($0.peerId), namespace: Namespaces.Message.Cloud, id: $0.messageId) })
     let editedKept = Set(history.entries.filter { $0.event == "edited" }.map { MessageId(peerId: PeerId($0.peerId), namespace: Namespaces.Message.Cloud, id: $0.messageId) })
-    ayuGramClearLocalEditMarker(transaction: transaction, ids: editedBefore.subtracting(editedKept))
+    let clearedEdits = editedBefore.subtracting(editedKept)
+    if !clearedEdits.isEmpty {
+        ayuGramClearLocalEditMarker(transaction: transaction, ids: clearedEdits)
+    }
     let keep = Set(history.entries.compactMap { $0.photoFileName })
     let directory = archiveDirectory(mediaBox)
     var total: Int64 = 0
-    for entry in history.entries.reversed() {
-        guard let name = entry.photoFileName, let url = archiveFile(mediaBox, name: name),
+    var filesToRemove: [URL] = []
+    for index in stride(from: history.entries.count - 1, through: 0, by: -1) {
+        guard let name = history.entries[index].photoFileName, let url = archiveFile(mediaBox, name: name),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber else { continue }
         total += size.int64Value
         if total > 200 * 1024 * 1024 {
-            try? FileManager.default.removeItem(at: url)
-            if let index = history.entries.firstIndex(of: entry) { history.entries[index].photoFileName = nil }
+            filesToRemove.append(url)
+            history.entries[index].photoFileName = nil
         }
     }
-    for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where !keep.contains(url.lastPathComponent) {
-        try? FileManager.default.removeItem(at: url)
+    let finalKeep = Set(history.entries.compactMap { $0.photoFileName }).intersection(keep)
+    ayuGramCleanupQueue.async {
+        for url in filesToRemove {
+            try? FileManager.default.removeItem(at: url)
+        }
+        for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where !finalKeep.contains(url.lastPathComponent) {
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
 
@@ -198,13 +232,9 @@ func ayuGramRecordHistory(transaction: Transaction, mediaBox: MediaBox, ids: [Me
             let name = UUID().uuidString + "." + fileExtension
             let directory = archiveDirectory(mediaBox)
             do {
-                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                var excluded = directory
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                try? excluded.setResourceValues(values)
+                ensureExcludedDirectory(directory)
                 if let destination = archiveFile(mediaBox, name: name) {
-                    try FileManager.default.copyItem(at: URL(fileURLWithPath: source), to: destination)
+                    try ayuGramFastCloneOrCopy(from: URL(fileURLWithPath: source), to: destination)
                     fileName = name
                 }
             } catch { fileName = nil }
@@ -231,13 +261,9 @@ private func ayuGramKeptCopy(mediaBox: MediaBox, resource: MediaResource, fallba
     guard let path = mediaBox.completedResourcePath(resource), let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size]) as? NSNumber, size.int64Value > 0, size.int64Value <= ayuGramKeptMediaLimit else { return nil }
     let directory = URL(fileURLWithPath: mediaBox.basePath, isDirectory: true).appendingPathComponent("ayu-kept-media", isDirectory: true)
     do {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var excluded = directory
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? excluded.setResourceValues(values)
+        ensureExcludedDirectory(directory)
         let destination = directory.appendingPathComponent(UUID().uuidString + "." + fallbackExtension)
-        try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: destination)
+        try ayuGramFastCloneOrCopy(from: URL(fileURLWithPath: path), to: destination)
         return LocalFileReferenceMediaResource(localFilePath: destination.path, randomId: Int64.random(in: Int64.min ... Int64.max), size: size.int64Value)
     } catch {
         return nil

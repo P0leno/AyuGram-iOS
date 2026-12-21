@@ -413,8 +413,67 @@ class BPPlugin(BasePlugin):
                 import sample_lib  # noqa: PLC0415
 
                 self.assertEqual(sample_lib.helper(), 42)
+
+                # Unloading must clean up submodules so a fresh load works cleanly.
+                _ayu_runtime_host.unload_plugin("sample_lib")
+                self.assertNotIn("sample_lib", sys.modules)
+                self.assertNotIn("sample_lib.src.main", sys.modules)
             finally:
                 self.backend.execute_request = orig_exec
+
+    def test_batch_update_hook_and_resolved_id_settings_and_receive_method_hook(self) -> None:
+        plugin_src = """
+from base_plugin import BasePlugin, MethodHook
+from hook_utils import find_class, hook_method
+import android_utils
+
+__id__ = "custom_resolved_id"
+__name__ = "Resolved ID Test"
+__version__ = "1.0"
+
+class RecvHook(MethodHook):
+    def __init__(self, seen):
+        self.seen = seen
+    def before_hooked_method(self, param):
+        self.seen.append(param.args[0].text)
+
+class ResolvedPlugin(BasePlugin):
+    def on_plugin_load(self):
+        self.seen = []
+        self.ctx_ok = android_utils.ApplicationLoader.applicationContext is not None
+        mc = find_class("org.telegram.messenger.MessagesController")
+        hook_method(mc, "processUpdates", RecvHook(self.seen))
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self._write_plugin(Path(tmp), "file_stem_name.plugin", plugin_src)
+            load_res = _ayu_runtime_host.load_plugin("file_stem_name", str(p))
+            self.assertTrue(load_res["ok"], load_res)
+            inst = _ayu_runtime_host._PLUGINS["file_stem_name"]["instance"]
+            self.assertTrue(inst.ctx_ok)
+
+            # apply_setting_change with manifest id should be readable via instance.get_setting (resolved_id)
+            _ayu_runtime_host.apply_setting_change("file_stem_name", "speed", "fast")
+            self.assertEqual(inst.get_setting("speed"), "fast")
+
+            # Batch incoming dispatch should deliver to receive_message MethodHooks too
+            batch_resp = json.loads(
+                _ayu_runtime_host.dispatch_json(
+                    "dispatch_update_hooks_batch",
+                    json.dumps({
+                        "events": [
+                            {"update_name": "receive_message", "account": 0, "update": {"peer_id": 1, "text": "one"}},
+                            {"update_name": "receive_message", "account": 0, "update": {"peer_id": 2, "text": "two"}},
+                        ]
+                    }),
+                )
+            )
+            self.assertTrue(batch_resp["ok"])
+            self.assertEqual(batch_resp["processed"], 2)
+            self.assertEqual(inst.seen, ["one", "two"])
+
+            # Unload cleans up resolved_id method hooks too
+            _ayu_runtime_host.unload_plugin("file_stem_name")
+            self.assertNotIn("custom_resolved_id", _ayu_runtime_host._METHOD_HOOKS)
 
 
 if __name__ == "__main__":

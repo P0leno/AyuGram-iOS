@@ -517,11 +517,17 @@ public final class SecretMediaPreviewController: ViewController {
                 var duration: Double = 0.0
                 for media in message.media {
                     if let file = media as? TelegramMediaFile {
+                        self.currentNodeMessageIsVideo = true
                         if let path = self.context.engine.resources.completedResourcePath(id: EngineMediaResource.Id(file.resource.id)) {
-                            let tempFile = TempBox.shared.file(path: path, fileName: file.fileName ?? "file")
+                            let fileName: String
+                            if let raw = file.fileName, !raw.isEmpty {
+                                fileName = raw
+                            } else {
+                                fileName = "video.mp4"
+                            }
+                            let tempFile = TempBox.shared.file(path: path, fileName: fileName)
                             self.tempFile = tempFile
                             tempFilePath = tempFile.path
-                            self.currentNodeMessageIsVideo = true
                         }
                         duration = file.duration ?? 0.0
                         break

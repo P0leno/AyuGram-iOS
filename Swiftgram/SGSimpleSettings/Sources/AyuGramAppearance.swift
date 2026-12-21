@@ -91,22 +91,31 @@ public final class AyuGramAppearance {
     private let lock = NSLock()
     private let defaults: UserDefaults
     private let customDirectory: URL?
+    private let resolvedDirectory: URL
+    private var cachedSettings: AyuGramAppearanceSettings?
+    private var cachedMediaURLByFileName: [String: URL?] = [:]
     init(defaults: UserDefaults = .standard, directory: URL? = nil) {
         self.defaults = defaults
         self.customDirectory = directory
+        self.resolvedDirectory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AyuGramAppearance", isDirectory: true)
     }
     private let key = "swiftgram.ayuGram.appearance.v1"
     public var settings: AyuGramAppearanceSettings {
         lock.lock()
         defer { lock.unlock() }
-        return read()
+        return readLocked()
     }
-    private func read() -> AyuGramAppearanceSettings {
-        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(AyuGramAppearanceSettings.self, from: $0) } ?? AyuGramAppearanceSettings()
+    private func readLocked() -> AyuGramAppearanceSettings {
+        if let cached = cachedSettings {
+            return cached
+        }
+        let decoded = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(AyuGramAppearanceSettings.self, from: $0) } ?? AyuGramAppearanceSettings()
+        cachedSettings = decoded
+        return decoded
     }
     public func update(_ f: (inout AyuGramAppearanceSettings) -> Void) {
         lock.lock()
-        var value = read()
+        var value = readLocked()
         f(&value)
         value.dim = min(0.9, max(0.2, value.dim))
         value.blur = min(1, max(0, value.blur))
@@ -116,6 +125,8 @@ public final class AyuGramAppearance {
             wallpaper.blur = min(1, max(0, wallpaper.blur))
             value.wallpaper = wallpaper
         }
+        cachedSettings = value
+        cachedMediaURLByFileName.removeAll(keepingCapacity: true)
         if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: key) }
         lock.unlock()
         NotificationCenter.default.post(name: Self.didChange, object: self)
@@ -150,17 +161,33 @@ public final class AyuGramAppearance {
         }
     }
     public var directory: URL {
-        customDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AyuGramAppearance", isDirectory: true)
+        resolvedDirectory
     }
     public var mediaURL: URL? { mediaURL(for: .chatList) }
     public func mediaURL(for scope: AyuGramAppearanceScope) -> URL? {
         guard let name = effectiveSettings(for: scope).fileName, name == URL(fileURLWithPath: name).lastPathComponent, !name.contains("..") else { return nil }
+        lock.lock()
+        if let cached = cachedMediaURLByFileName[name] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
         let url = directory.appendingPathComponent(name)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        let resolved: URL? = FileManager.default.fileExists(atPath: url.path) ? url : nil
+        lock.lock()
+        cachedMediaURLByFileName[name] = .some(resolved)
+        lock.unlock()
+        return resolved
     }
     public var effects: AyuGramEffectsState { settings.effects }
-    public var showsChatList: Bool { settings.chatList && mediaURL != nil }
-    public var showsConversations: Bool { settings.conversations && mediaURL(for: .conversation) != nil }
+    public var showsChatList: Bool {
+        let s = settings
+        return s.chatList && mediaURL(for: .chatList) != nil
+    }
+    public var showsConversations: Bool {
+        let s = settings
+        return s.conversations && mediaURL(for: .conversation) != nil
+    }
     public func importMedia(_ url: URL, isVideo: Bool, scope: AyuGramAppearanceScope = .chatList) throws {
         let values = try url.resourceValues(forKeys: [.fileSizeKey])
         guard let size = values.fileSize, size > 0, size <= 100 * 1024 * 1024 else {

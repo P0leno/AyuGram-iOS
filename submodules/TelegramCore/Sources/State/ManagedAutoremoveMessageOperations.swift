@@ -92,7 +92,11 @@ func managedAutoremoveMessageOperations(network: Network, postbox: Postbox, isRe
                                     storeForwardInfo = StoreMessageForwardInfo(authorId: forwardInfo.author?.id, sourceId: forwardInfo.source?.id, sourceMessageId: forwardInfo.sourceMessageId, date: forwardInfo.date, authorSignature: forwardInfo.authorSignature, psaType: forwardInfo.psaType, flags: forwardInfo.flags)
                                 }
                                 var updatedMedia = currentMessage.media
-                                // AyuGram: disappearing media stays viewable on this device.
+                                // AyuGram: copy disappearing media out of cache so it remains playable/savable
+                                // even after expiry or cache eviction on this device.
+                                if currentMessage.id.namespace == Namespaces.Message.Cloud {
+                                    updatedMedia = ayuGramKeptMedia(mediaBox: postbox.mediaBox, media: updatedMedia)
+                                }
                                 for i in 0 ..< (currentMessage.id.namespace == Namespaces.Message.Cloud ? 0 : updatedMedia.count) {
                                     if let _ = updatedMedia[i] as? TelegramMediaImage {
                                         updatedMedia[i] = TelegramMediaExpiredContent(data: .image)

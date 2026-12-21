@@ -1637,7 +1637,7 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                     mediaReference = ayuPrivateMediaDisplayMessage(message) != nil ? ImageMediaReference.message(message: MessageReference(message), media: image).abstract : ImageMediaReference.standalone(media: image).abstract
                     break
                 } else if let file = media as? TelegramMediaFile, file.isVideo {
-                    mediaReference = FileMediaReference.standalone(media: file).abstract
+                    mediaReference = ayuPrivateMediaDisplayMessage(message) != nil ? FileMediaReference.message(message: MessageReference(message), media: file).abstract : FileMediaReference.standalone(media: file).abstract
                     isVideo = true
                     break
                 }
@@ -1661,8 +1661,13 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
         
         if !isCopyProtected, let disappearing = ayuGramDisappearingMedia(EngineMessage(message)) {
             var alreadyOffered = false
-            if case .image = disappearing, ayuPrivateMediaDisplayMessage(message) != nil {
-                alreadyOffered = true
+            if ayuPrivateMediaDisplayMessage(message) != nil {
+                switch disappearing {
+                case .image, .video:
+                    alreadyOffered = true
+                case .voice:
+                    break
+                }
             }
             if !alreadyOffered {
                 actions.append(.action(ContextMenuActionItem(text: ayuGramDisappearingMediaSaveTitle(disappearing, strings: chatPresentationInterfaceState.strings), icon: { theme in

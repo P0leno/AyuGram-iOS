@@ -156,7 +156,15 @@ func fetchedMessagesWithoutRecentDeletions(transaction: Transaction, messages: [
         if case let .Id(id) = message.id, transaction.wasMessageDeletedRecently(id) {
             skipped.append(id)
         } else {
-            result.append(message)
+            var updated = message
+            if case let .Id(id) = message.id,
+               message.media.contains(where: { $0 is TelegramMediaExpiredContent }),
+               let previous = transaction.getMessage(id),
+               !previous.media.isEmpty,
+               !previous.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+                updated = message.withUpdatedMedia(previous.media)
+            }
+            result.append(updated)
         }
     }
     if !skipped.isEmpty {
@@ -262,7 +270,14 @@ func historyFillReconciliation(transaction: Transaction, peer: Peer, peerInput: 
         storedIds = []
     }
     let candidates = storedIds.filter { id in
-        return id.peerId == peer.id && id.namespace == namespace && filledRange.contains(id.id) && !answerIds.contains(id)
+        guard id.peerId == peer.id && id.namespace == namespace && filledRange.contains(id.id) && !answerIds.contains(id) else {
+            return false
+        }
+        // Already-retained local deleted tombstones do not exist on the server; skip confirming them so holes close cleanly without redundant network batches.
+        if let message = transaction.getMessage(id), message.flags.contains(.AyuLocallyDeleted) || message.ayuHistory?.deletedAt != nil {
+            return false
+        }
+        return true
     }
     if candidates.isEmpty {
         return nil
