@@ -37,8 +37,6 @@ private func archiveDirectory(_ mediaBox: MediaBox) -> URL {
     URL(fileURLWithPath: mediaBox.basePath, isDirectory: true).appendingPathComponent("ayu-message-archive", isDirectory: true)
 }
 
-private let ayuGramCleanupQueue = DispatchQueue(label: "io.ayugram.history.cleanup", qos: .utility)
-
 private func ensureExcludedDirectory(_ directory: URL) {
     if !FileManager.default.fileExists(atPath: directory.path) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -87,24 +85,18 @@ private func pruneHistory(_ history: inout AyuGramHistory, transaction: Transact
     let keep = Set(history.entries.compactMap { $0.photoFileName })
     let directory = archiveDirectory(mediaBox)
     var total: Int64 = 0
-    var filesToRemove: [URL] = []
     for index in stride(from: history.entries.count - 1, through: 0, by: -1) {
         guard let name = history.entries[index].photoFileName, let url = archiveFile(mediaBox, name: name),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber else { continue }
         total += size.int64Value
         if total > 200 * 1024 * 1024 {
-            filesToRemove.append(url)
+            try? FileManager.default.removeItem(at: url)
             history.entries[index].photoFileName = nil
         }
     }
     let finalKeep = Set(history.entries.compactMap { $0.photoFileName }).intersection(keep)
-    ayuGramCleanupQueue.async {
-        for url in filesToRemove {
-            try? FileManager.default.removeItem(at: url)
-        }
-        for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where !finalKeep.contains(url.lastPathComponent) {
-            try? FileManager.default.removeItem(at: url)
-        }
+    for url in (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] where !finalKeep.contains(url.lastPathComponent) {
+        try? FileManager.default.removeItem(at: url)
     }
 }
 
